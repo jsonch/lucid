@@ -96,7 +96,7 @@ starting with `#` are comments, and blank lines are ignored.
 {"get": "seen"}                                               print a global
 {"set": "seen", "index": 0, "value": 9}                       write an array cell
 {"time": 7500}                                                advance the clock
-{"config": {"recirc_ns": 1000}}                               set the recirculation latency
+{"config": {"latency_ns": 1000}}                              set the platform latency
 ```
 
 Packet bytes are hex in network order and may contain spaces. Event
@@ -123,9 +123,10 @@ then (delayed events, recirculations), and then the line's event is
 handled. If T is earlier than the clock, the event is handled at the
 clock's value. A line without a time arrives after everything scheduled
 so far, including self-generated events, so a program that never mentions
-time needs none. A self-generated event arrives after the recirculation
-latency (500 ns by default), and an event sent over a link after
-`"link_ns"` (0 by default).
+time needs none. A generated event leaves after the larger of its
+`Event.delay` and the platform latency (`"latency_ns"`, 600 ns by
+default): a self-generated event arrives then, and an event sent over a
+link arrives `"link_ns"` (0 by default) after that.
 
 What the interpreter runs is the lowered IR, which `lcd ir` prints: one
 leaf at a time, first-order and typed, with constants folded, aliases
@@ -337,7 +338,9 @@ set it infers (see [Nested events](#nested-events)).
 | `IntArray.update(a, i, fget, x, fset, y)` | handlers, functions | Returns `fget(a[i], x)` and sets `a[i] = fset(a[i], y)`, both on the old value. |
 | `ExactTable.create(n, [actions], default, arg)` | top-level initializers | A table of `n` entries. Likewise `TernaryTable.create`. |
 | `ExactTable.lookup(t, key, marg)` | handlers, functions | Run the first matching entry, or the default. Likewise `TernaryTable.lookup`. |
-| `ExactTable.install(t, key, acn, iarg)` | handlers, functions | Append an entry. `TernaryTable.install(t, key, mask, acn, iarg)` also takes a mask. |
+| `ExactTable.install(t, key, acn, iarg)` | handlers, functions | Append an entry, unless one is already there with the same key (and mask). `TernaryTable.install(t, key, mask, acn, iarg)` also takes a mask. |
+| `ExactTable.update(t, key, acn, iarg)` | handlers, functions | Replace the entry's action and argument; nothing if there is no such entry. `TernaryTable.update(t, key, mask, acn, iarg)` also takes a mask. |
+| `ExactTable.remove(t, key)` | handlers, functions | Take the entry out; nothing if there is no such entry. `TernaryTable.remove(t, key, mask)` also takes a mask. |
 | `IntArray.create_shared(id, n)`, `IntArray.open_shared(id, n)` | top-level initializers | An array shared between nodes. Tables have the same pair. See [Externs](#externs). |
 
 Every builtin is also available by its module name (`Sys.generate`,

@@ -19,7 +19,7 @@ usage: lcd <cmd> [-v] <file>
         trace2pcap  turn the JSON input on stdin into one pcap per port in -o <dir> (in_PORT.pcap)
                 and ports.txt, the ports to bind; a compiled program and `replay` take them
         replay  interpret pcaps: --interface PORT:IN.pcap:OUT.pcap per port, as a compiled
-                program with the pcap driver is run; --recirc-ns N; prints to stdout;
+                program with the pcap driver is run; --latency-ns N (default 600); prints to stdout;
                 --auto-bind IN:OUT (patterns with %d) binds any other port the program sends to
         pcapcmp [--bytes|--count] a b  compare two pcaps (bytes and times; bytes only; record counts only); exit 1 at a difference
         stdlib  list the built-in library files (a program includes one as `include <f.lcd>;`);
