@@ -1,9 +1,10 @@
 // Count to 10, one every 100 ms. A handler can hold a generated event back:
 // Event.delay(e, ns) enqueues e after that many nanoseconds of the node's
 // clock (Sys.time32 reads the clock, in nanoseconds, wrapping after about
-// 4.3 s), so each count schedules the next one 100 ms later (plus the
-// recirculation latency, 500 ns unless configured). The interpreter runs
-// the delayed events in time order after the input ends.
+// 4.3 s), so each count schedules the next one 100 ms later. A generated
+// event leaves after the larger of its delay and the platform latency
+// (600 ns unless configured), so here the delay decides. The interpreter
+// runs the delayed events in time order after the input ends.
 // include <tofino_eth_base.lcd>;  // uncomment to compile to Lucid (Tofino)
 event count(uint32 n);
 

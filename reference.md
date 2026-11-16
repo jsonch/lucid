@@ -212,7 +212,8 @@ Expressions have integer and boolean literals, `+ - & |`, comparisons,
 `&& || !`, field access, tuples, records, calls, vector literals
 `[a; b; c]`, comprehensions `[e for i < n]`, indexing `v[i]`, and the
 integer cast `(uintN) e`. A cast to a narrower width keeps the low bits,
-and a cast to a wider one zero-extends.
+and a cast to a wider one zero-extends. A literal in a cast has the
+cast's width when it fits: `(uint64) 0x100000001` keeps every bit.
 
 ## Ports and parsers
 
@@ -474,7 +475,9 @@ Every binding (a parameter, local, record field, or function result)
 belongs to one stage. Functions and globals have no runtime form, so a
 binding of such a type is always comptime. Any other binding is runtime
 unless marked `comptime`. Top-level bindings are comptime without a
-marker.
+marker. A parameter whose type is a type variable (`'c x`) is runtime
+unless marked, so it cannot receive a function or a global, or a record
+holding one: write `comptime 'c x` for that.
 
 ```
 uint32 K = 4;                                   // a top-level binding: comptime
