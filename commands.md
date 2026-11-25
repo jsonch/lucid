@@ -1,7 +1,8 @@
 usage: lcd <cmd> [-v] <file>
   cmds: parse   parse (expanding includes) and pretty-print
-        check   parse, resolve, type check; --elab prints the program with inferred types;
-                --types prints every expression with its type
+        check   report the program's errors: parse, resolve, type check, and every stage of
+                compile below (not a target's own: c, lucid); --elab prints the program with
+                inferred types; --types prints every expression with its type
         compile check, then lower: inline into the entry points (comptime values substituted,
                 loops unrolled, one handler per comptime event argument), assign event tags,
                 place handlers on nodes, check global access order; print the result
@@ -34,6 +35,8 @@ usage: lcd <cmd> [-v] <file>
   -v    trace execution on stderr (run only)
   --elab  with check: print the elaborated program instead of a summary
   -I dir  also search dir for `include "f";` files (after the including file's directory)
+  --js-externs  with run and replay: run an extern module's JavaScript sources even where its C
+                ones could be loaded (the native lcd loads C sources by default; lcd.js cannot)
   as lcd.js (the JavaScript build from the playground page): node lcd.js <cmd> ..., the same in one file;
         node lcd.js mcp  serve the compiler to an agent client over MCP (JSON-RPC on stdin/stdout):
                 tools lucid_check, lucid_run, lucid_compile, lucid_topology, lucid_examples; the docs

@@ -85,7 +85,8 @@ handler, which may update state and send packets.
 
 ## Running programs
 
-`lcd check prog.lcd` type checks a program. `lcd run prog.lcd < prog.in`
+`lcd check prog.lcd` reports a program's errors: it type checks it and
+runs every stage of `lcd compile`, printing nothing but `ok`. `lcd run prog.lcd < prog.in`
 compiles and interprets it, reading one JSON object per line. Lines
 starting with `#` are comments, and blank lines are ignored.
 
@@ -98,6 +99,12 @@ starting with `#` are comments, and blank lines are ignored.
 {"time": 7500}                                                advance the clock
 {"config": {"latency_ns": 1000}}                              set the platform latency
 ```
+
+A packet or an event arrives on a port of the program, named by its
+number or its name (`"port": "inside"`): a line with no port, or with a
+port the program does not create, is an error. For an event line the
+port is what `ingress_port()` returns in the handler. A program that
+creates no ports has the library's test ports, 1 to 8 (below).
 
 Packet bytes are hex in network order and may contain spaces. Event
 arguments are given in order: a record as an object with its fields by
@@ -155,7 +162,8 @@ before its handler and before any use, but the handler may come later.
 | `port p = Port.create();` | A port of this switch. See [Ports and parsers](#ports-and-parsers). |
 | `Port.set_parser(p, f);` | Give port `p` (or every port in a vector) its own entry parser. |
 | `link p -- external;`, `link p -- q;`, `link p --> q;` | A port meets the outside, two ports are linked in both directions, or one direction. Every created port must be linked or external. |
-| `include <f.lcd>;` | Splice in a built-in library file (`lcd stdlib` lists them: `tofino_eth_base.lcd`, `memops.lcd`, `tables.lcd`). A file is included once. |
+| `link p -- recirculate;` | `p` is the node's recirculation port: it is linked to itself, and `generate(e)` sends to it. At most one per node. |
+| `include <f.lcd>;` | Splice in a built-in library file (`lcd stdlib` lists them: `tofino_eth_base.lcd`, `memops.lcd`, `tables.lcd`, `test_ports.lcd`). A file is included once. |
 | `include "f.lcd";` | Splice in your own file, searched for next to the including file and then in `-I` directories. |
 | `module m { ... }` | A namespace, whose members are referred to as `m.x`. Modules hold no state. |
 | `parser main = p;`, `fun f = e;` | Bind a name to a function-like; sugar for `auto x = e;`. `parser main = p;` makes `p` the entry point. |
@@ -163,7 +171,7 @@ before its handler and before any use, but the handler may come later.
 | `event e(.., event payload);` | An event carrying another event as its last parameter. See [Nested events](#nested-events). |
 | `node n { ... }` | A named switch (a leaf) or a group of switches and links (a composite). See [Nodes and links](#nodes-and-links). |
 | `port p;`, `global T x;`, `T x;` | A name declared in a composite node without construction, allocated by exactly one leaf inside it. See [Nodes and links](#nodes-and-links). |
-| `extern "f.js";`, `extern "f.c";` | The file implementing a module's externs, in JavaScript or C (one language per module). See [Externs](#externs). |
+| `extern "f.js";`, `extern "f.c";` | A file implementing a module's externs, in JavaScript or C; a module may name both. See [Externs](#externs). |
 | `extern fun T f(params);` | A function implemented in the module's extern file. |
 | `extern global type t;` | An opaque global type whose values are handles owned by the extern file. |
 | `extern constr t f(params);` | A constructor of an extern type, callable only in a global initializer or comptime function. |
@@ -208,26 +216,42 @@ for (i < n) { stmts }             repeat for i = 0 .. n-1; n is comptime, and so
 { stmts }                         a block
 ```
 
-Expressions have integer and boolean literals, `+ - & |`, comparisons,
-`&& || !`, field access, tuples, records, calls, vector literals
-`[a; b; c]`, comprehensions `[e for i < n]`, indexing `v[i]`, and the
-integer cast `(uintN) e`. A cast to a narrower width keeps the low bits,
-and a cast to a wider one zero-extends. A literal in a cast has the
-cast's width when it fits: `(uint64) 0x100000001` keeps every bit.
+Expressions have integer and boolean literals, `+ - & |`, the shifts
+`<< >>`, comparisons, `&& || !`, field access, tuples, records, calls,
+vector literals `[a; b; c]`, comprehensions `[e for i < n]`, indexing
+`v[i]`, and the integer cast `(uintN) e`. A cast to a narrower width
+keeps the low bits, and a cast to a wider one zero-extends. A literal in
+a cast has the cast's width when it fits: `(uint64) 0x100000001` keeps
+every bit.
+
+A shift keeps the width of the value shifted: bits shifted out are lost,
+and `>>` fills with zeros. The amount must be comptime (a literal, a
+constant, or a comptime parameter or local), as on Tofino, and less than
+the width. Cast first to shift into a wider integer:
+
+```
+uint32 teid = ((uint32) b0 << 24) | ((uint32) b1 << 16) | ((uint32) b2 << 8) | (uint32) b3;
+```
+
+From loosest to tightest: `||`, `&&`, comparisons, `|`, `&`, the shifts,
+`+ -`, then casts and `!`. So `a & b << 2` is `a & (b << 2)` and
+`a + b << 2` is `(a + b) << 2`.
 
 ## Ports and parsers
 
 **Ports.** A port is a handle, not an integer: `+ - &` and casts on a
 port are errors, and `Port.to_int` and `Port.of_int` convert between a
-port and its `uint16` number. A program that only needs port numbers can
-pass an integer literal to `generate_port` (`generate_port(1, e)`) and
-compare with `Port.to_int(ingress_port())`.
+port and its `uint16` number.
 
-To give a port a name, or its own parser, create it at the top level
-with `port p = Port.create();`. The interpreter numbers a switch's
-created ports from 1, in creation order; those are the numbers to use in
-input files. Every created port must be linked to another port or marked
-external:
+Every port a program receives on or sends to is one it creates, at the
+top level, with `port p = Port.create();`. A switch's created ports are
+numbered from 1, in creation order. A port may be named by that number
+where a name is not at hand: an integer literal in `generate_port`
+(`generate_port(1, e)`; a literal that is no created port's number is an
+error), a comparison with `Port.to_int(ingress_port())`, a number in an
+input file. A send to a computed port (`Port.of_int(x)`) that is none of
+the program's sends nothing. Every created port must be linked to
+another port or marked external:
 
 ```
 port inside = Port.create();     // port 1
@@ -236,13 +260,46 @@ link inside -- external;
 link outside -- external;
 ```
 
+**Loopback ports and recirculation.** A port linked to itself is a
+loopback port: a frame sent to it comes back in on it.
+
+```
+port r = Port.create();
+link r -- recirculate;           // the recirculation port: generate(e) sends here
+port lb = Port.create();
+link lb --> lb;                  // another loopback port, reached with generate_port(lb, ...)
+```
+
+`generate(e)` is a send to the node's recirculation port, so a program
+that generates to itself must declare one (`lcd compile` reports it
+otherwise); a node has at most one. A loopback port needs no parser:
+only the node's own sends reach it, so without one it accepts exactly
+the events the node sends to it, and drops anything else. To read
+something else there, a value with no event in it for instance, give it
+a parser with `Port.set_parser`.
+
+**Test ports.** A program that creates no ports gets the library file
+`test_ports.lcd` without asking, as if it began with `include
+<test_ports.lcd>;`. It declares eight external ports (`test_ports[0]`
+to `test_ports[7]`, numbered 1 to 8) and a recirculation port
+(`test_recirc`, 9). An element of a vector of ports prints as
+`"test_ports_0"` in the output; an input may name it that way, as
+`"test_ports[0]"`, or by its number. So a program of events and handlers, or a file
+meant to be included by others, runs by itself: its inputs arrive on
+ports 1 to 8, `generate_port(2, e)` sends, `generate(e)` recirculates.
+Once a program creates a port of its own, it has only the ports it
+creates (and needs its own recirculation port to `generate(e)`). A
+program with nodes gets no test ports: each node creates its own.
+
 **Entry parsers.** Each port has an entry parser. `Port.set_parser(p,
 f);` at the top level gives port `p` (or every port in a vector) the
 parser `f`, a `parser<<bitstring>>`. It must come after both the port
 and the parser, and each port's parser can be set only once. `parser
-main` is the parser for every other port, including recirculation. It is
-optional: without it, every port runs `continue dispatch_event(pkt)`, so
-a program made only of events needs no parser at all.
+main` is the parser for every other port (a loopback port has the one
+described above). It is optional: without it, those ports run `continue
+dispatch_event(pkt)`, so a program made only of events needs no parser
+at all. When every port the program creates has a parser, `main` is
+never reached, and a frame on any other port number is dropped.
 
 ```
 parser from_inside(bitstring pkt) { eth_t eth = read(pkt); continue outbound(eth, pkt); }
@@ -324,7 +381,7 @@ set it infers (see [Nested events](#nested-events)).
 | `read(pkt)` | parsers | Read a value of the declared type: `eth_t eth = read(pkt);`. |
 | `continue dispatch_event(pkt)` | parsers | Read an event tag and run that event's handler on the parameters that follow. |
 | `generate_port(p, e)` | handlers, functions | Serialize event `e` (its tag, then its fields) and send it out of port `p`. `e` may also be a value, sent with no tag: see below. |
-| `generate(e)` | handlers, functions | Serialize event `e` (or a value) and feed it back into this switch (recirculate), after the current packet. |
+| `generate(e)` | handlers, functions | Serialize event `e` (or a value) and send it to this switch's recirculation port (`link p -- recirculate;`), where it arrives after the current packet. |
 | `drop()` | anywhere | Stop processing this packet. |
 | `ingress_port()` | anywhere | The port the current packet arrived on. |
 | `Sys.time48()`, `Sys.time32()` | handlers, functions | The current event's timestamp in nanoseconds (48 bits, or the low 32). Every read during one event sees the same value. |
@@ -357,8 +414,9 @@ tuples, and vectors, and may end in an event or a `bitstring`; the rest
 must total whole bytes. A port cannot be sent (send `Port.to_int(p)`).
 To handle such a packet, a parser reads it and continues to an ordinary
 event, as `passthrough` does in [A complete program](#a-complete-program).
-`generate(v)` sends a value back to this switch, which requires `main`'s
-default arm to read that layout rather than dispatch tags.
+`generate(v)` sends a value to this switch's recirculation port, which
+then needs a parser of its own that reads that layout
+(`Port.set_parser`).
 
 There is no hash builtin. Key a table on a tuple of fields, or write a
 hash as an extern.
@@ -453,8 +511,8 @@ generate(tables.ternary_install(pfx, hit, key, mask, iarg));
 The install runs when the event is handled, after the current packet.
 The event carries the table and action as comptime parameters, so each
 table-and-action pair gets its own handler and tag, and only the key and
-data travel. Because the event recirculates, the switch's recirculation
-parser (`main`, or the default) must dispatch tags. `lcd compile
+data travel. Because the event recirculates, the program must declare a
+recirculation port. `lcd compile
 --manifest` lists these events with their tags, for a control program.
 
 Both kinds of table translate to Lucid's `Table.t`. Lucid's Tofino
@@ -551,9 +609,15 @@ handle process(eth_t eth) { add(K, rows, masks, eth.key); }
 ```
 
 `for (i < n)` runs its body for `i` from 0 to `n - 1`, with `i` a
-comptime local usable as an ordinary integer. A vector index must be a
-literal within the vector's length, or a loop variable bounded by that
-length, so an index can never be out of range. A length may name a
+comptime local usable as an ordinary integer. A vector index must be
+comptime: a literal, a loop variable, or an expression of comptime
+values such as `m[at + 1]`. It is never out of range: a loop variable
+bounded by the vector's length always fits, and any other index is
+checked against the length, once both are known (for a comptime
+parameter, in each copy made for a call). An index in a
+branch that a comptime `if` or `match` does not take is not checked: the
+branch is dropped, so one function can pick between two vectors by a
+comptime offset. A length may name a
 comptime parameter, as `k` does above, so one function works for any row
 count; the checker matches `IntArray.t[k]` only with a vector of exactly
 that length. Inlining unrolls every loop and comprehension, so the
@@ -845,7 +909,7 @@ every link's far end is `external`. `lcd compile --manifest` prints the
 tags, each leaf's ports (name, number, and kind: self, linked, or
 external) and globals, and the links, as JSON. `lcd compile --flows`
 prints, per link, the events sent and what the far end accepts, and per
-node, what it generates to itself and what its recirculation parser
+node, what it generates to itself and what its recirculation port
 accepts.
 
 **Running.** `lcd run` runs every leaf in one process, with each link as
@@ -887,6 +951,13 @@ top-level initializers. Values cross the boundary by value: `bool`,
 `void`. Vector lengths in a signature must be literals or top-level
 bindings. examples/hash.lcd, examples/hash.js, and examples/hash.c are a
 complete example.
+
+**Both languages.** A module may name a JavaScript and a C source
+together (`extern "hash.js"; extern "hash.c";`), implementing the same
+functions, so that one program runs interpreted and compiled. The
+compiled program links the C source. The interpreter in `lcd.js` and the
+page runs the JavaScript one; the native `lcd` loads the C one, or the
+JavaScript one with `--js-externs`.
 
 **Extern state.** A module may own state the language never sees
 inside: an `extern global type`, whose values are handles. A constructor
@@ -1026,6 +1097,12 @@ nested events (flattened first) all compile. Integers wider than 64 bits
 have no C type and are rejected. Every event's fields must total whole
 bytes, so prefer `uint8` to `bool` in data that travels in an event,
 such as a table action's argument used with `tables.exact_install`.
+
+A record's C type is `rec_` and its name (`key_t` becomes `rec_key_t`),
+so a record may share a name with a C library type. A record that an
+extern's signature uses, directly or through a field, keeps its written
+name, since the extern's C code names it so (a module's records as
+`module_name`).
 
 To check compiled C against the interpreter, turn an input into per-port
 pcaps with `lcd trace2pcap -o dir < prog.in`, run the program built with
