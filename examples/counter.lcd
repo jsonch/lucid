@@ -1,5 +1,15 @@
+// Counter: arrays, a module that works on state it is given, and events
+// that a module declares and handles.
+include <test_ports.lcd>;
 include <memops.lcd>;
-// include <tofino_eth_base.lcd>;  // uncomment to compile to Lucid (Tofino)
+// To compile to Lucid (Tofino), replace `include <test_ports.lcd>;` by
+// these five lines: events then travel behind Lucid's ethernet header,
+// on ports that carry bytes to the library's parser.
+// include <test_byte_ports.lcd>;
+// include <tofino_eth_base.lcd>;
+// parser main = tofino_eth_base.main;
+// fun generate = tofino_eth_base.generate_event;
+// fun generate_port = tofino_eth_base.generate_port_event;
 
 // record type, like a struct
 type pkt_t = { uint8 kind; uint32 idx; uint32 val; };
@@ -22,7 +32,8 @@ module counter {
   }
 }
 
-// helper operations on an intarray in a module
+// helper operations on an intarray in a module: two events, each with a
+// handler. A module's handlers run only in a program that says so (below).
 module IntArrayAsync {
   event getAsync(IntArray.t arr, uint32 idx);
   event getResult(IntArray.t arr, uint32 idx, uint32 val);
@@ -35,6 +46,10 @@ module IntArrayAsync {
     drop();
   }
 }
+// this program's handlers for the two events are the module's
+handle IntArrayAsync.getAsync = IntArrayAsync.getAsync;
+handle IntArrayAsync.getResult = IntArrayAsync.getResult;
+
 // allocate some globals, shared across processing
 global IntArray.t hits = IntArray.create(4);
 global counter.t c = counter.create(8);
@@ -53,6 +68,6 @@ handle touch(pkt_t p) {
     | _ -> generate(IntArrayAsync.getAsync(c.counts, p.idx));
 }
 
-// no parser: a program without a `main` parser hands each packet to the
-// handler its event tag names (the built-in dispatch_event); with
-// tofino_eth_base included, after reading Lucid's ethernet header.
+// no parser: the test ports carry events, so each packet goes to the
+// handler its event tag names. With the Lucid lines at the top in place,
+// the library's parser reads Lucid's ethernet header first.

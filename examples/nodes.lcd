@@ -1,18 +1,21 @@
-// Two nodes linked by a cable: a sends requests to b, b replies.
-// One source file describes the system; `lcd compile` lowers it whole,
-// `lcd compile --node a` projects one leaf, `lcd run` runs both with the
-// link as a queue between them. Events shared between nodes are declared
-// in a module; each node handles the ones it cares about, lexically over
-// its own state. Ports are comptime handles created by Port.create(); a
-// link is an assumption about the cabling, and changes no code.
+// Two nodes joined by wires: a sends requests to b, b replies.
+// One program describes the system; `lcd compile` lowers it whole,
+// `lcd compile --node a` gives one node's program, and `lcd run` runs
+// both, delivering across the wires.
+//
+// Each node declares its ports. A port has a direction (inport, outport)
+// and may say what it carries; `external` means its other side is
+// outside the program. The other ports are joined by the wires at the
+// bottom. Events shared between nodes are declared in a module; each
+// node handles the ones it cares about, over its own state.
 include <memops.lcd>;
-// include <tofino_eth_base.lcd>;  // uncomment to compile to Lucid (Tofino)
 
 module proto {
   event req(uint32 i);
   event resp(uint32 i, uint32 r);
 }
 
+// The logic of each end, as functions over state and a port passed in.
 module sender {
   type t = { IntArray.t req_ct; IntArray.t resp_ct; port to_recv; };
   comptime fun t create(port to_recv) {
@@ -40,24 +43,25 @@ module receiver {
 }
 
 node a {
-  port ctl = Port.create();
-  port link_b = Port.create();
-  global sender.t s = sender.create(link_b);
+  external inport ctl;                          // start arrives here
+  outport to_b   : event{proto.req};
+  inport  from_b : event{proto.resp};
+  global sender.t s = sender.create(to_b);
   event start(uint32 i);
   handle start(uint32 i) { sender.send_req(s, i); }
   handle proto.resp(uint32 i, uint32 r) { sender.on_resp(s, i, r); }
 }
 
 node b {
-  port link_a = Port.create();
-  port out = Port.create();
-  global receiver.t r = receiver.create(link_a);
+  inport  from_a : event{proto.req};
+  outport to_a   : event{proto.resp};
+  external outport out : event{proto.req};
+  global receiver.t r = receiver.create(to_a);
   handle proto.req(uint32 i) {
     receiver.on_req(r, i);
     if (i == 7) { generate_port(out, proto.req(i)); }
   }
 }
 
-link a.ctl -- external;
-link a.link_b -- b.link_a;
-link b.out --> external;
+a.to_b -> b.from_a;
+b.to_a -> a.from_b;

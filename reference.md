@@ -1,6 +1,6 @@
-# Lucid Lite Language Reference
+# Lucid Next Language Reference
 
-Lucid Lite is a language for programming packet-processing switches. A
+Lucid Next is a language for programming packet-processing switches. A
 program parses packets into typed headers, handles events, keeps a little
 persistent state, and sends packets out of ports. Everything except header
 fields and packet payloads is resolved at compile time, so a program
@@ -11,8 +11,8 @@ Programs use the `.lcd` extension. Commands in this reference are written
 the full list, or see About > commands in the web IDE.
 
 Part 1 covers everything a single-switch program needs. Part 2 covers
-structuring larger programs. Part 3 covers multiple switches, externs, and
-compiling to C and Lucid.
+structuring larger programs. Part 3 covers programs of several switches.
+Part 4 covers externs and compiling to C and Lucid.
 
 ## Contents
 
@@ -34,8 +34,23 @@ compiling to C and Lucid.
   - [Passing functions and state](#passing-functions-and-state)
   - [Libraries](#libraries)
   - [Nested events](#nested-events)
-- [Part 3: Multiple switches, externs, and compiling](#part-3-multiple-switches-externs-and-compiling)
-  - [Nodes and links](#nodes-and-links)
+- [Part 3: Multiple switches](#part-3-multiple-switches)
+  - [Nodes and wires](#nodes-and-wires)
+  - [The model](#the-model)
+  - [Constructs](#constructs)
+  - [Ports](#ports)
+  - [Receiving](#receiving)
+  - [Sending](#sending)
+  - [Connecting ports](#connecting-ports)
+  - [Omitted types](#omitted-types)
+  - [Nodes inside nodes](#nodes-inside-nodes)
+  - [Scope](#scope)
+  - [Events and handlers](#events-and-handlers)
+  - [Comptime values with a packet](#comptime-values-with-a-packet)
+  - [Compile-time checks](#compile-time-checks)
+  - [Running and compiling](#running-and-compiling)
+  - [Limits](#limits)
+- [Part 4: Externs and compiling](#part-4-externs-and-compiling)
   - [Externs](#externs)
   - [Compiling to C](#compiling-to-c)
   - [Compiling to Lucid](#compiling-to-lucid)
@@ -45,6 +60,7 @@ compiling to C and Lucid.
 ## A complete program
 
 ```
+include <test_byte_ports.lcd>;
 include <memops.lcd>;
 
 uint16 PING_ETY = 0x666;
@@ -79,9 +95,11 @@ parser main(bitstring pkt) {
 }
 ```
 
-A packet arrives at `main`. The parser reads headers, decides where the
-packet goes, and transfers control with `continue`. Control ends in a
-handler, which may update state and send packets.
+The first line gives the program ports: eight of them, carrying bytes
+(see [Ports and parsers](#ports-and-parsers)). A packet arrives on one
+and goes to `main`. The parser reads headers, decides where the packet
+goes, and transfers control with `continue`. Control ends in a handler,
+which may update state and send packets.
 
 ## Running programs
 
@@ -102,9 +120,9 @@ starting with `#` are comments, and blank lines are ignored.
 
 A packet or an event arrives on a port of the program, named by its
 number or its name (`"port": "inside"`): a line with no port, or with a
-port the program does not create, is an error. For an event line the
-port is what `ingress_port()` returns in the handler. A program that
-creates no ports has the library's test ports, 1 to 8 (below).
+port the program does not declare, is an error. For an event line the
+port is what `ingress_port()` returns in the handler. The library's test ports, 1 to 8, are there for a program
+that includes them (below).
 
 Packet bytes are hex in network order and may contain spaces. Event
 arguments are given in order: a record as an object with its fields by
@@ -133,11 +151,10 @@ so far, including self-generated events, so a program that never mentions
 time needs none. A generated event leaves after the larger of its
 `Event.delay` and the platform latency (`"latency_ns"`, 600 ns by
 default): a self-generated event arrives then, and an event sent over a
-link arrives `"link_ns"` (0 by default) after that.
+wire arrives `"link_ns"` (0 by default) after that.
 
 What the interpreter runs is the lowered IR, which `lcd ir` prints: one
-leaf at a time, first-order and typed, with constants folded, aliases
-gone, and every builtin call, generate, and read explicit.
+node at a time, first-order and typed, with constants folded and every builtin call, generate, and read explicit.
 
 ## Declarations
 
@@ -159,18 +176,19 @@ before its handler and before any use, but the handler may come later.
 | `comptime fun T f(params) { ... }` | A function evaluated at compile time; every parameter and the result are comptime. |
 | `memop T f(T m, U x) { ... }` | One atomic read-modify-write on an array cell. See [Memops](#memops). |
 | `action R f(I x)(M y) { ... }` | A table action. See [Tables and actions](#tables-and-actions). |
-| `port p = Port.create();` | A port of this switch. See [Ports and parsers](#ports-and-parsers). |
+| `external port p;`, `recirc port r;`, `port p;` | A port of this switch: one whose other side is the outside world, the switch itself (`generate(e)` sends there), or whatever the node around this one connects it to. `port[n] ps;` is a vector of them. See [Ports and parsers](#ports-and-parsers). |
+| `inport p;`, `outport p;` | A one-way port; `port p;` is a pair of the two. See [Nodes and wires](#nodes-and-wires). |
+| `port p : T;` | What the port carries: `event{a, b}`, `event`, `bitstring`, or `(T1, .., bitstring)`. See [Nodes and wires](#nodes-and-wires). |
 | `Port.set_parser(p, f);` | Give port `p` (or every port in a vector) its own entry parser. |
-| `link p -- external;`, `link p -- q;`, `link p --> q;` | A port meets the outside, two ports are linked in both directions, or one direction. Every created port must be linked or external. |
-| `link p -- recirculate;` | `p` is the node's recirculation port: it is linked to itself, and `generate(e)` sends to it. At most one per node. |
-| `include <f.lcd>;` | Splice in a built-in library file (`lcd stdlib` lists them: `tofino_eth_base.lcd`, `memops.lcd`, `tables.lcd`, `test_ports.lcd`). A file is included once. |
-| `include "f.lcd";` | Splice in your own file, searched for next to the including file and then in `-I` directories. |
-| `module m { ... }` | A namespace, whose members are referred to as `m.x`. Modules hold no state. |
+| `a.p <-> b.q;`, `a.o -> b.i;` | A wire: two `port`s joined, or an `outport` to an `inport`; two vectors of one length element by element. See [Nodes and wires](#nodes-and-wires). |
+| `handle m.e = m.e;` | The node's handler for `m.e` is the one module `m` declares. See [Nodes and wires](#nodes-and-wires). |
+| `include <f.lcd>;` | Splice in a built-in library file (`lcd stdlib` lists them: `tofino_eth_base.lcd`, `memops.lcd`, `tables.lcd`, `test_ports.lcd`, `test_byte_ports.lcd`). A file is included once. |
+| `include "f.lcd";` | Splice in your own file, searched for next to the including file and then in `-I` directories. Included once, however its path is written (`lib/a.lcd`, `x/../lib/a.lcd`); later includes of it add nothing. |
+| `module m { ... }` | A namespace, whose members are referred to as `m.x`. Modules hold no state, and a module cannot refer to a global or a port of the scope around it: state reaches a module as an argument. A module is declared in one block: a second `module m` is an error, as is a second `node n`, or a node and a module of one name. |
 | `parser main = p;`, `fun f = e;` | Bind a name to a function-like; sugar for `auto x = e;`. `parser main = p;` makes `p` the entry point. |
 | `eventset s = {a, b};` | A named set of events, usable as a type. See [Nested events](#nested-events). |
 | `event e(.., event payload);` | An event carrying another event as its last parameter. See [Nested events](#nested-events). |
-| `node n { ... }` | A named switch (a leaf) or a group of switches and links (a composite). See [Nodes and links](#nodes-and-links). |
-| `port p;`, `global T x;`, `T x;` | A name declared in a composite node without construction, allocated by exactly one leaf inside it. See [Nodes and links](#nodes-and-links). |
+| `node n { ... }` | A named switch, which may contain others. See [Nodes and wires](#nodes-and-wires). |
 | `extern "f.js";`, `extern "f.c";` | A file implementing a module's externs, in JavaScript or C; a module may name both. See [Externs](#externs). |
 | `extern fun T f(params);` | A function implemented in the module's extern file. |
 | `extern global type t;` | An opaque global type whose values are handles owned by the extern file. |
@@ -243,63 +261,63 @@ From loosest to tightest: `||`, `&&`, comparisons, `|`, `&`, the shifts,
 port are errors, and `Port.to_int` and `Port.of_int` convert between a
 port and its `uint16` number.
 
-Every port a program receives on or sends to is one it creates, at the
-top level, with `port p = Port.create();`. A switch's created ports are
-numbered from 1, in creation order. A port may be named by that number
-where a name is not at hand: an integer literal in `generate_port`
-(`generate_port(1, e)`; a literal that is no created port's number is an
-error), a comparison with `Port.to_int(ingress_port())`, a number in an
-input file. A send to a computed port (`Port.of_int(x)`) that is none of
-the program's sends nothing. Every created port must be linked to
-another port or marked external:
+Every port a program receives on or sends to is one it declares. The
+word in front says what is on the other side of the port:
 
 ```
-port inside = Port.create();     // port 1
-port outside = Port.create();    // port 2
-link inside -- external;
-link outside -- external;
+external port inside;            // port 1: the outside world, a device bound when the program starts
+external port[4] ifs : bitstring;   // ports 2 to 5, carrying bytes (the default is events)
+recirc port r;                   // port 6: the program itself; what it sends to r comes back in on r
 ```
 
-**Loopback ports and recirculation.** A port linked to itself is a
-loopback port: a frame sent to it comes back in on it.
+A plain `port p;` is for a node, whose other side the node around it
+connects (see [Nodes and wires](#nodes-and-wires)); a program with no
+nodes has no use for one.
 
-```
-port r = Port.create();
-link r -- recirculate;           // the recirculation port: generate(e) sends here
-port lb = Port.create();
-link lb --> lb;                  // another loopback port, reached with generate_port(lb, ...)
-```
+Ports are numbered from 1, in declaration order. A port may be named by
+that number where a name is not at hand: an integer literal in
+`generate_port` (`generate_port(1, e)`; a literal that is no declared
+port's number is an error), a comparison with
+`Port.to_int(ingress_port())`, a number in an input file. A send to a
+computed port (`Port.of_int(x)`) that is none of the program's sends
+nothing. A vector may be built from ports already declared: `port[2]
+both = [inside; r];`.
 
-`generate(e)` is a send to the node's recirculation port, so a program
-that generates to itself must declare one (`lcd compile` reports it
-otherwise); a node has at most one. A loopback port needs no parser:
-only the node's own sends reach it, so without one it accepts exactly
-the events the node sends to it, and drops anything else. To read
-something else there, a value with no event in it for instance, give it
-a parser with `Port.set_parser`.
+**Recirculation.** `generate(e)` sends to the program's recirc port, so
+a program that generates to itself declares one (`lcd check` reports it
+otherwise). A program may declare several; `generate(e)` needs exactly
+one, and any of them is reached with `generate_port`. A recirc port
+needs no parser: only the program's own sends reach it, so it dispatches
+the events sent to it, and bytes (a `bitstring`) sent to it as an event.
+To read something else there, a value behind a header of your own for
+instance, give it a parser with `Port.set_parser`.
 
-**Test ports.** A program that creates no ports gets the library file
-`test_ports.lcd` without asking, as if it began with `include
-<test_ports.lcd>;`. It declares eight external ports (`test_ports[0]`
-to `test_ports[7]`, numbered 1 to 8) and a recirculation port
-(`test_recirc`, 9). An element of a vector of ports prints as
-`"test_ports_0"` in the output; an input may name it that way, as
-`"test_ports[0]"`, or by its number. So a program of events and handlers, or a file
-meant to be included by others, runs by itself: its inputs arrive on
-ports 1 to 8, `generate_port(2, e)` sends, `generate(e)` recirculates.
-Once a program creates a port of its own, it has only the ports it
-creates (and needs its own recirculation port to `generate(e)`). A
-program with nodes gets no test ports: each node creates its own.
+**Test ports.** Two library files declare ports for tests and small
+examples. `include <test_ports.lcd>;` gives eight external ports
+(`test_ports[0]` to `test_ports[7]`, numbered 1 to 8) and a recirc port
+(`test_recirc`, 9); they carry events, so a program of events and
+handlers needs nothing else: its inputs arrive on ports 1 to 8,
+`generate_port(2, e)` sends, `generate(e)` recirculates. `include
+<test_byte_ports.lcd>;` gives the same ports carrying bytes, for a
+program with a `parser main` or one that sends packets. An element of a
+vector of ports prints as `"test_ports_0"` in the output; an input may
+name it that way, as `"test_ports[0]"`, or by its number. A program that
+includes neither and declares no ports has none: a send to a port, a
+`generate(e)`, or an input line is then an error that says so.
 
-**Entry parsers.** Each port has an entry parser. `Port.set_parser(p,
-f);` at the top level gives port `p` (or every port in a vector) the
-parser `f`, a `parser<<bitstring>>`. It must come after both the port
-and the parser, and each port's parser can be set only once. `parser
-main` is the parser for every other port (a loopback port has the one
-described above). It is optional: without it, those ports run `continue
-dispatch_event(pkt)`, so a program made only of events needs no parser
-at all. When every port the program creates has a parser, `main` is
-never reached, and a frame on any other port number is dropped.
+**What a port carries, and entry parsers.** A port may say what is sent
+on it: `external port p : bitstring;` (bytes), `: event{a, b}` or `:
+event` (events), `: (T1, .., bitstring)` (values in front of bytes).
+With no type written a port carries events, which go to their handlers
+by tag with no parser. Any other port is read by a parser:
+`Port.set_parser(p, f);` at the top level gives port `p` (or every port
+in a vector) the parser `f`, whose parameters are the port's type; it
+must come after both the port and the parser, and each port's parser can
+be set only once. `parser main(bitstring pkt)` is the parser of every
+`bitstring` port that has none of its own. A `bitstring` port with
+nothing to read it is an error, and so is a `main` beside event ports
+with no `bitstring` port. (A recirc port has the parser described
+above.) See [Nodes and wires](#nodes-and-wires) for the full rules.
 
 ```
 parser from_inside(bitstring pkt) { eth_t eth = read(pkt); continue outbound(eth, pkt); }
@@ -343,7 +361,9 @@ named once. Over bare `event` a `_` arm is required; over a set, every
 member not named needs one. In a parser the `_` arm may only drop, since
 an event it does not name cannot be parsed. An inner event is its
 event's last field: name it (it cannot be `_`), then match it inside the
-arm or pass it to a continue.
+arm or pass it to a continue. A payload (a `bitstring` field) bound in
+a pattern is the rest of the packet, and the parser may go on reading
+from it: `| wrap(x, pl) -> { hdr_t h = read(pl); ... }`.
 
 Passed straight to a continue, as in `continue recv_from(7, e);`, the
 event is accepted whichever member of its set it is (for bare `event`,
@@ -381,13 +401,12 @@ set it infers (see [Nested events](#nested-events)).
 | `read(pkt)` | parsers | Read a value of the declared type: `eth_t eth = read(pkt);`. |
 | `continue dispatch_event(pkt)` | parsers | Read an event tag and run that event's handler on the parameters that follow. |
 | `generate_port(p, e)` | handlers, functions | Serialize event `e` (its tag, then its fields) and send it out of port `p`. `e` may also be a value, sent with no tag: see below. |
-| `generate(e)` | handlers, functions | Serialize event `e` (or a value) and send it to this switch's recirculation port (`link p -- recirculate;`), where it arrives after the current packet. |
+| `generate(e)` | handlers, functions | Serialize event `e` (or a value) and send it to this switch's recirc port (`recirc port r;`), where it arrives after the current packet. |
 | `drop()` | anywhere | Stop processing this packet. |
 | `ingress_port()` | anywhere | The port the current packet arrived on. |
 | `Sys.time48()`, `Sys.time32()` | handlers, functions | The current event's timestamp in nanoseconds (48 bits, or the low 32). Every read during one event sees the same value. |
 | `Event.delay(e, d)` | handlers, functions | Event `e`, sent `d` nanoseconds (32 bits) after the generate that sends it. Only on an event a generate sends directly, never on one nested in another. |
 | `printf("fmt", args...)` | handlers, functions | Interpreter output: `%d` an integer, `%b` a boolean, `%%` a percent sign. A string literal can only be a printf argument. |
-| `Port.create()` | top-level initializers | A new port of this switch. |
 | `Port.to_int(p)`, `Port.of_int(n)` | anywhere | A port's number as a `uint16`, and back. |
 | `IntArray.create(n)` | top-level initializers | A new array of `n` zeroed cells; `n` is comptime. |
 | `IntArray.get(a, i)`, `IntArray.set(a, i, v)` | handlers, functions | Read or write a cell. |
@@ -414,7 +433,7 @@ tuples, and vectors, and may end in an event or a `bitstring`; the rest
 must total whole bytes. A port cannot be sent (send `Port.to_int(p)`).
 To handle such a packet, a parser reads it and continues to an ordinary
 event, as `passthrough` does in [A complete program](#a-complete-program).
-`generate(v)` sends a value to this switch's recirculation port, which
+`generate(v)` sends a value to this switch's recirc port, which
 then needs a parser of its own that reads that layout
 (`Port.set_parser`).
 
@@ -504,6 +523,8 @@ the table, generate an install event from the built-in library
 
 ```
 include <tables.lcd>;
+handle tables.exact_install = tables.exact_install;       // the program's handlers: the library's
+handle tables.ternary_install = tables.ternary_install;
 generate(tables.exact_install(t, hit, key, iarg));
 generate(tables.ternary_install(pfx, hit, key, mask, iarg));
 ```
@@ -512,7 +533,7 @@ The install runs when the event is handled, after the current packet.
 The event carries the table and action as comptime parameters, so each
 table-and-action pair gets its own handler and tag, and only the key and
 data travel. Because the event recirculates, the program must declare a
-recirculation port. `lcd compile
+recirc port. `lcd compile
 --manifest` lists these events with their tags, for a control program.
 
 Both kinds of table translate to Lucid's `Table.t`. Lucid's Tofino
@@ -660,8 +681,8 @@ In the lowered program, `g` and `h` are replaced by four arrays: `g_a`,
 `x.n` is usable as a value without a marker; marking it `comptime` also
 lets it bound loops and size vectors.
 
-**The creation rule.** `IntArray.create` and `Port.create` are
-*creators*: each call makes one handle. A creator may be called only in
+**The creation rule.** `IntArray.create` and the like are *creators*:
+each call makes one handle. A creator may be called only in
 a top-level initializer or in the body of a comptime function. A
 function that calls a creator (directly or indirectly) is itself
 creating, with the same restriction. So a constructor is a comptime
@@ -732,9 +753,10 @@ library's parser as its entry point and a library's function in place of
 a builtin:
 
 ```
+include <test_byte_ports.lcd>;
 include <tofino_eth_base.lcd>;
-parser main = tofino_eth_base.main;        // the library's parser is the entry point
-fun generate = tofino_eth_base.generate;   // and its framing-aware generate replaces the builtin
+parser main = tofino_eth_base.main;              // the library's parser is the entry point
+fun generate = tofino_eth_base.generate_event;   // and its framing generate replaces the builtin
 
 event foo(uint32 i);
 
@@ -747,11 +769,14 @@ handle foo(uint32 i) {
 
 The built-in library `tofino_eth_base.lcd` puts an Ethernet header in
 front of every tagged event, and its `main` dispatches events and drops
-everything else. Including it is enough: a program that declares no
-`main` gets the library's, and every builtin `generate` or
-`generate_port` of an event is framed (other values are sent as they
-are), so the two bindings above spell out what the include already does.
-Inside a library, builtins are written `Sys.generate`,
+everything else. Including it changes nothing by itself: the program
+says what it uses. `parser main = tofino_eth_base.main;` makes the
+library's parser the entry. `fun generate = tofino_eth_base.generate_event;`
+(and likewise `generate_port`) makes every `generate` in the program the
+framing one; a value sent as it is then goes through
+`Sys.generate_port(p, v)`, and a delayed event through
+`tofino_eth_base.generate_event_delay(e, d)`. In a program with nodes each
+node writes these lines for itself. Inside a library, builtins are written `Sys.generate`,
 `Sys.drop`, and so on, so a program's own `generate` binding cannot
 capture them. Using a bare builtin name before a binding of that name is
 an error. `lcd stdlib f.lcd` prints a built-in library file.
@@ -799,131 +824,436 @@ events: `lcd ir --flatten` prints the flattened program, and `lcd run
 --flatten` runs it. In Lucid, an event may be nested only in a sent
 value (see [Compiling to Lucid](#compiling-to-lucid)).
 
-# Part 3: Multiple switches, externs, and compiling
+# Part 3: Multiple switches
 
-## Nodes and links
+## Nodes and wires
 
-A program may describe several switches. A `node` is a named top level.
-A *leaf* owns globals and ports and handles events; a *composite*
-contains nodes and links and owns nothing. A node containing nodes is a
-composite, and a program with no `node` is a single leaf. Modules stay
-stateless: events shared between nodes are declared in a module, and
-each node handles the ones it cares about, over its own state.
+A program may describe several switches. A `node` is a named switch: it
+has ports, state, parsers and handlers of its own, and may contain other
+nodes. A program with no `node` is a single node. The compiler checks
+the whole system as one program, then produces an ordinary single-switch
+program for each node that runs. examples/nodes.lcd is a complete
+multi-node program. Here are two switches: `a` is told to start, asks
+`b`, and prints `b`'s answer.
 
 ```
-module proto { event req(uint32 i); event resp(uint32 i, uint32 r); }
+module proto { event start(uint32 i); event req(uint32 i); event resp(uint32 i, uint32 r); }
 
 node a {
-  port ctl = Port.create();
-  port link_b = Port.create();
-  global sender.t s = sender.create(link_b);
-  event start(uint32 i) { sender.send_req(s, i); }          // generate_port(s.to_recv, proto.req(i))
-  handle proto.resp(uint32 i, uint32 r) { sender.on_resp(s, i, r); }
+  external inport ctl : event{proto.start};
+  outport to_b   : event{proto.req};
+  inport  from_b : event{proto.resp};
+
+  handle proto.start(uint32 i) { generate_port(to_b, proto.req(i)); }
+  handle proto.resp(uint32 i, uint32 r) { printf("resp %d -> %d", i, r); }
 }
+
 node b {
-  port link_a = Port.create();
-  global receiver.t r = receiver.create(link_a);
-  handle proto.req(uint32 i) { receiver.on_req(r, i); }   // generate_port(r.to_sender, proto.resp(i, i + 1))
+  inport  from_a : event{proto.req};
+  outport to_a   : event{proto.resp};
+
+  handle proto.req(uint32 i) { generate_port(to_a, proto.resp(i, i + 1)); }
 }
 
-link a.ctl -- external;
-link a.link_b -- b.link_a;
+a.to_b -> b.from_a;
+b.to_a -> a.from_b;
 ```
 
-Neither node declares a parser, so every port dispatches tagged events.
-examples/nodes.lcd is a complete multi-node program.
+- Each `node` is a switch with its own ports and handlers.
+- A port has a direction (`inport`, `outport`) and a type
+  (`event{proto.req}`: it carries the event `proto.req`).
+- `external` means the port's other side is outside the program. The
+  other ports are joined by the two wires at the bottom.
+- The events are in a module because both nodes use them.
 
-**Ports.** A port belongs to the leaf that created it, and each leaf's
-ports are numbered from 1. A composite may name its leaves' ports with
-an ordinary binding (`port ctl = ingress.in[0];`), which is the same
-handle. `Port.to_int` of another node's port gives a number meaningful
-to that port's owner, and `Port.of_int(n)` on a node gives that node's
-port `n`. So a node can compute another node's port number and send it
-there.
-
-**Links.** A link is an assumption about the cabling: packets leaving
-`p` arrive at `q`. It changes no generated code; the deployment must
-make it true, and the interpreter does. A link may be declared in any
-node containing both ends. A port has at most one incoming and one
-outgoing edge. An end may be a vector of ports: `link ifs -- external;`
-covers every element, and two vectors of the same length link pairwise.
-
-**Scope.** A node sees its own declarations and those of the nodes
-enclosing it; a composite also sees its children's, for aliases and
-links. A node never names a sibling's declarations. Anything two sibling
-nodes share is declared, without construction, in the node enclosing
-both, and allocated by exactly one leaf inside it, which owns it:
+Run it with `lcd run` and the input line
 
 ```
-node client {
-  port eth0;                                  // declared here: app and ethdriver both see the name
-  global LucidEth.t lucid_eth;
+{"node": "a", "port": "ctl", "event": "proto.start", "args": [3]}
+```
 
-  node ethdriver {
-    eth0 = Port.create();                     // allocated here: ethdriver owns it
-    lucid_eth = LucidEth.create(client_mac);
-    ..
+It prints `{"node":"a","print":"resp 3 -> 4"}`.
+
+## The model
+
+1. A program is a tree of nodes. A node is a switch: ports, state,
+   parsers, handlers, and possibly nodes inside it. The program itself
+   is the outermost node.
+2. A node's state and ports are its own. No other node's code refers
+   to them.
+3. A port has a direction and a type. The type says what may be sent
+   through it and how what arrives is read.
+4. Every port has exactly one thing on its other side.
+5. The compiler checks the whole system, then produces one program for
+   each node that runs.
+
+## Constructs
+
+| written | meaning |
+|---|---|
+| `node n { ... }` | a switch, which may contain others |
+| `inport p;`, `outport p;`, `port p;` | a port: receiving, sending, or both |
+| `external`, `recirc` in front | what is on the port's other side: the outside, or the node itself |
+| `port p : T;` | what the port carries: events, bytes, or values in front of bytes |
+| `port[n] ps;` | a vector of ports |
+| `a.o -> b.i;`, `a.p <-> b.q;` | a wire: an outport to an inport, or two `port`s joined |
+| `Port.set_parser(p, f);` | the parser that reads what arrives on `p` |
+| `handle m.e = m.e;` | this node's handler for `m.e` is the one module `m` declares |
+| `module m { ... }` | definitions with no state, which nodes can share |
+
+## Ports
+
+A port is declared in a node's body and belongs to that node. Its
+declaration gives three things.
+
+**Direction.**
+
+| | |
+|---|---|
+| `inport p;` | the node receives on `p` |
+| `outport p;` | the node sends on `p` |
+| `port p;` | both: an inport and an outport under one name and number |
+
+**What is on its other side.**
+
+| | |
+|---|---|
+| `external` in front | outside the program: a device bound when the program starts |
+| `recirc port r;` | the node itself: what it sends to `r` comes back in on `r` |
+| neither | whatever the node around this one connects it to |
+
+**Type**, after a colon: what is sent through it.
+
+| `port p : T;` | carries | read by |
+|---|---|---|
+| `event{a, b}`, or `event` for any event | those events | their handlers, by tag |
+| `bitstring` | bytes | the port's parser `f(bitstring pkt)`, or the node's `main` |
+| `(T1, .., bitstring)` | values, then bytes | the port's parser `f(T1 x1, .., bitstring pkt)` |
+
+Other facts:
+
+- `port[n] ps;` declares a vector of ports. It takes a direction,
+  `external`, and a type like any port.
+- Ports are numbered from 1 in declaration order. `Port.to_int(p)`
+  gives the number, and `Port.of_int(n)` is the node's port `n`.
+- A port cannot be a run-time field of an event. Send its number.
+- `generate(e)` sends to the node's recirc port. A node may have
+  several recirc ports; `generate(e)` requires exactly one.
+
+## Receiving
+
+A port's type determines how the node reads what arrives on it.
+
+- **Event port.** The handler for the arriving event runs. An event
+  port takes no parser.
+- **Any other port.** One parser reads it, and the parser's parameters
+  are the port's type. `Port.set_parser(p, f);` sets it. For a tuple
+  type, the values in front of the bytes are read before the parser
+  starts and passed as its leading arguments.
+- **`parser main(bitstring pkt)`** is the parser of every `bitstring`
+  port that has no parser of its own.
+
+Two errors follow from this: a `bitstring` port with no parser in a
+node with no `main`, and a `main` in a node whose receiving ports all
+carry events.
+
+## Sending
+
+`generate_port(p, v)` sends `v` on an outport or a `port`. The compiler
+checks `v` against the port's type:
+
+- on an event port, an event in the port's set;
+- on a tuple port, a value of that tuple type;
+- on a `bitstring` port, anything that can be serialized: an event (its
+  tag and fields), or a value. A value is an integer, a boolean, a
+  record, or a tuple or vector of those, and may end in a `bitstring`
+  or an event.
+
+A send to a port chosen at run time (`ingress_port()`,
+`Port.of_int(n)`) is not checked. If that port is an inport, or is no
+port of the node, nothing is sent.
+
+## Connecting ports
+
+A port that is neither `external` nor `recirc` is connected by the node
+around its node, in one of three ways.
+
+```
+module proto { event tick(uint32 n); }
+node sw {
+  external inport  ctl : event{proto.tick};
+  external outport out : event{proto.tick};
+
+  node ingress {
+    inport  in   : event{proto.tick};
+    outport to_e : event{proto.tick};
+    handle proto.tick(uint32 n) { generate_port(to_e, proto.tick(n + 1)); }
   }
-  node app {
-    port down = Port.create();
-    event send_req() {
-      // eth0's number is an address the driver understands; lucid_eth in
-      // an event selects the driver's handler copy. Neither is touched.
-      generate_port(down, LucidEth.tx(lucid_eth, Port.to_int(eth0), AppCommon.req(0)));
-    }
+  node egress {
+    inport  from_i : event{proto.tick};
+    outport out    : event{proto.tick};
+    handle proto.tick(uint32 n) { generate_port(out, proto.tick(n)); }
   }
-  link app.down -- ethdriver.up;
+
+  ctl -> ingress.in;                  // forwarding
+  ingress.to_e -> egress.from_i;      // a wire between two inner nodes
+  egress.out -> out;                  // forwarding
 }
 ```
 
-A declared name must be allocated exactly once, and using it in a
-top-level initializer before the allocation is an error. In a leaf's
-own program (`lcd compile --node client.ethdriver`), the allocation
-becomes an ordinary binding named `client_eth0`.
+1. **A wire between two inner nodes.** `x.o -> y.i;` runs from an
+   outport to an inport. `x.p <-> y.q;` joins two `port`s. A `port`
+   cannot be wired to a one-way port.
+2. **Forwarding.** A wire between a port of the node itself and a port
+   of an inner node, of the same direction and type. The two become one
+   port: the inner one, with the outer port's `external` or wiring. The
+   outer node's code does not see its traffic.
+3. **The outer node's own code.** The outer node sends into an inner
+   inport by naming it: `generate_port(ingress.in, e)`. An inner
+   outport (or `port`) that nothing wires delivers to the outer node,
+   which reads it with its own handlers or parser.
 
-**Placement.** Only the leaf that owns a global or port may touch it:
-read or write the global, or generate on the port. Naming one is not
-touching it. A global or port passed as a comptime event argument
-selects a handler copy, and `Port.to_int` gives an address. A handler
-declared in a leaf runs there. A handler in a shared module, specialized
-per comptime argument, runs on the leaf whose state it touches (on every
-leaf if it touches none; it may not touch two).
+A wire may name the node's own ports and ports of the nodes directly
+inside it, nothing deeper. Two vectors of equal length are wired
+element by element.
 
-**Entry parsers.** `Port.set_parser` works as on a single switch, but
-only the owner of a port may set its parser. The leaf's real entry point
-is derived: a match on `ingress_port()` with one arm per port that has
-its own parser, and the declared `main` as the default.
+### Types across a wire
 
-**Coverage.** Every tagged event generated on a port must be accepted at
-the other end of its link: by the parser there, which accepts the events
-its leaf handles when it dispatches, and anything when it reads a layout
-first. Sent values and ports chosen at runtime are not checked, except
-that a value sent to its own node must meet a `main` that reads a
-layout, not one that dispatches tags. A packet whose event has no
-handler on the node it reaches is dropped at run time.
+A wire is legal when everything the sender may put on it is something
+the receiver reads.
 
-**Tools.** `lcd compile` lowers the whole system as one program (tags
-are shared, and each handler is specialized once). `lcd compile --node
-a` prints one leaf's program, an ordinary single-node program in which
-every link's far end is `external`. `lcd compile --manifest` prints the
-tags, each leaf's ports (name, number, and kind: self, linked, or
-external) and globals, and the links, as JSON. `lcd compile --flows`
-prints, per link, the events sent and what the far end accepts, and per
-node, what it generates to itself and what its recirculation port
-accepts.
+| sender | receiver | |
+|---|---|---|
+| `event{a}` | `event{a, b}` | ok |
+| `event{a, b}` | `event{a}` | error: `b` may arrive |
+| `event{..}` | `event` | ok |
+| `event` | `event{a}` | error: any event may arrive |
+| `event{..}`, `event`, or a tuple | `bitstring` | ok |
+| `bitstring` | `event{..}`, `event`, or a tuple | error: the bytes may have any shape |
+| a tuple | the same tuple | ok; a different tuple is an error |
 
-**Running.** `lcd run` runs every leaf in one process, with each link as
-a queue. Each input line names its node, and may name a port:
+Equivalently, the types are ordered, and the sender's type must be at
+or below the receiver's:
 
 ```
-{"node": "a", "port": "ctl", "event": "start", "args": [3]}
-{"node": "a", "get": "s_req_ct"}            or {"get": "s_req_ct"} when the name is unique
+event{a}  ⊆  event{a, b}  ⊆  event  ⊆  bitstring
+(T1, .., bitstring)       ⊆  bitstring
 ```
 
-Output lines carry `"node"` too, and a packet leaving on a linked port is
-delivered to the other end instead of printed. A global allocated under
-a name declared in an enclosing node is named like `a_st_ct` (or
-`"a.st_ct"`).
+## Omitted types
+
+Every port has one type. If none is written, it is the first of:
+
+1. the parameters of the parser set on the port;
+2. the type of the port at the other end of its wire, if that port has
+   a written type or a parser;
+3. `event`.
+
+So an untyped port carries events unless a parser, on it or at the
+other end of its wire, gives it another type. To receive bytes, declare
+the port `: bitstring` and give it a parser or the node a `main`. A
+parser that only dispatches events is one line:
+
+```
+parser p(bitstring pkt) { continue dispatch_event(pkt); }
+```
+
+`event` with no set means any event; nothing about the events is
+checked on such a port.
+
+An untyped recirc port with no parser is not typed by these rules. It
+accepts whatever its node sends to it.
+
+## Nodes inside nodes
+
+Each node that runs compiles to its own program. A node runs if it has
+no node inside it, or has a handler, a parser, a global, or a port it
+does not forward. A node that only forwards is not a program; its ports
+are other names for inner ports.
+
+A node can have handlers of its own and nodes inside it:
+
+```
+module proto { event pktin(uint32 x); event pktout(uint32 x); }
+node sw {
+  external inport  sw_in  : event{proto.pktin};
+  external outport sw_out : event{proto.pktout};
+
+  node ingress {
+    inport  i : event{proto.pktin};
+    outport o : event{proto.pktout};
+    handle proto.pktin(uint32 x) { generate_port(o, proto.pktout(x)); }
+  }
+
+  handle proto.pktin(uint32 x)  { generate_port(ingress.i, proto.pktin(x)); }   // from sw_in
+  handle proto.pktout(uint32 x) { generate_port(sw_out, proto.pktout(x)); }     // from ingress.o
+}
+```
+
+Here `sw` and `ingress` are two programs. `sw`'s program has a port for
+its side of each inner port it uses, named `ingress_i` and `ingress_o`
+and numbered after the ports `sw` declares.
+
+The program itself is a node: it may have ports, globals and handlers,
+with nodes inside it. In input and output lines, `--node`, and the
+manifest, its name is `main`.
+
+## Scope
+
+A node sees:
+
+- its own declarations;
+- the modules of the nodes around it, including the program's;
+- the ports of the nodes directly inside it.
+
+It sees nothing else: no global, port, function or constant of a node
+around it, and nothing of a sibling.
+
+A module holds definitions and cannot refer to a global or a port
+except through an argument. It sees what the node it is declared in
+sees, minus globals and ports. An event, type, constant or function
+used by several nodes goes in a module of a node around them all.
+
+## Events and handlers
+
+- **Declaring an event.** An event that crosses between nodes is
+  declared in a module of the program, or of a node around both.
+- **Handlers.** A node runs the handlers written in its body, one per
+  event, and no others.
+- **A module's handler.** A module may declare a handler for an event
+  (`event e(...) { ... }` in the module). `handle m.e = m.e;` in a node
+  gives that node a handler for `m.e` with the module's body, as if it
+  were written there. A program with no nodes does the same to use a
+  library's handler.
+
+  ```
+  module lib {
+    event scan(IntArray.t a, uint32 i) { IntArray.set(a, i, 0); if (i < 3) { generate(scan(a, i + 1)); } }
+  }
+  node x {
+    external inport ctl;
+    recirc port r;
+    global IntArray.t tbl = IntArray.create(4);
+    handle lib.scan = lib.scan;
+    event start() { generate(lib.scan(tbl, 0)); }
+  }
+  ```
+
+- **No handler.** An event that arrives at a node with no handler for
+  it is dropped. It is a compile error for a node to send itself an
+  event it has no handler for, or for its parser to continue to one.
+- **Comptime parameters.** An event with comptime parameters is one
+  event per argument value, and a handler is compiled for each. A
+  node's handler exists for the values the node can use: plain values,
+  and its own ports and globals. Two nodes can each send themselves
+  `lib.scan` with their own array. It is an error to send a node an
+  event carrying another node's port or global if that node's handler
+  uses it; the compiler detects this for sends to a named port.
+- **Tags.** Event tags are assigned once for the whole system, one per
+  event and one per comptime copy.
+
+## Comptime values with a packet
+
+A component of a port's tuple type may be `comptime`. The port's parser
+takes it as a comptime parameter and is compiled once for each value
+sent. This passes compile-time context along with an unparsed packet.
+
+```
+module lib { type hdr_t = { uint32 seq; }; }
+node os {
+  external inport[2] from_nw : bitstring;
+  outport to_app : (comptime uint32, bitstring);
+  event up(comptime uint32 ifc, bitstring pkt) { generate_port(to_app, (ifc, pkt)); }
+  parser rx0(bitstring pkt) { continue up(0, pkt); }
+  parser rx1(bitstring pkt) { continue up(1, pkt); }
+  Port.set_parser(from_nw[0], rx0);
+  Port.set_parser(from_nw[1], rx1);
+}
+node app {
+  inport from_os : (comptime uint32, bitstring);
+  event work(comptime uint32 ifc, lib.hdr_t h) { printf("seq %d from interface %d", h.seq, ifc); }
+  parser entry(comptime uint32 ifc, bitstring pkt) { lib.hdr_t h = read(pkt); continue work(ifc, h); }
+  Port.set_parser(from_os, entry);
+}
+os.to_app -> app.from_os;
+```
+
+The compiler decides how the value travels:
+
+- If one combination of values is sent to the port, nothing is added to
+  the packet.
+- If several are, one byte is added in front to select among them, on
+  both ends. A port can be sent at most 255 combinations.
+
+Restrictions:
+
+- A comptime component is an integer or a boolean.
+- Its value must be known at compile time where it is sent. A comptime
+  parameter of the sending handler qualifies.
+- An external port's type has no comptime component.
+- A send to a port chosen at run time is not included.
+
+## Compile-time checks
+
+`lcd check` reports all of these.
+
+| | rejects |
+|---|---|
+| scope | a name of a node around this one that is not in a module; a name inside a sibling; anything but a port of an inner node; a module referring to a global or port other than through an argument |
+| direction | a send on an inport, or into an inner outport; a parser on an outport, or on an inner inport; `->` not from an outport to an inport; `<->` or forwarding between ports of different direction; a `recirc inport` or `outport` |
+| connection | a port with nothing on its other side, or two things; a wire or a forward to an external or recirc port; a port forwarded twice |
+| types | a send that is not of its port's type; a wire whose sender's type is not at or below its receiver's; forwarding between ports of different types |
+| reading | a parser on an event port; a parser whose parameters are not its port's type; a `bitstring` port in a node with no `main` and no parser for it; a `main` beside event ports with no `bitstring` port to read; a tuple-typed port with no parser; a parser set on a forwarded port |
+| handlers | two handlers for one event in a node; `handle m.e = m.e;` for an event whose module declares no handler; an event carrying another node's port or global sent to a node whose handler uses it |
+| self-sends | `generate(e)` in a node with no recirc port, or with several; a node sending itself an event it has no handler for, or its parser continuing to one |
+| per program | a send to a literal number that is no port of the node; a global used twice on a path, or out of declaration order |
+
+Not checked: a send to a port chosen at run time, and what arrives on
+an external port.
+
+## Running and compiling
+
+`lcd run` runs every program in one process and delivers across each
+wire. An input line names its node, and may name a port as declared:
+
+```
+{"node": "a", "port": "ctl", "event": "proto.start", "args": [3]}
+{"node": "sw", "port": "ctl", "event": "proto.tick", "args": [1]}     a forwarded port, by its declared name
+{"node": "b", "get": "seen"}
+```
+
+- A send on a wired port is delivered, not printed. A send on an
+  external port is printed.
+- A line with no node is for the program itself, `main`.
+- An input on an outport is an error.
+
+| command | output |
+|---|---|
+| `lcd compile` | the whole lowered system, with the `node` blocks, ports and wires |
+| `lcd compile --node n` | one program |
+| `lcd compile --manifest` | JSON: tags; each program's ports (name, number, kind, direction, declared name) and globals; the connections; the external ports |
+| `lcd compile --flows` | per wire, the events sent and what the far end accepts |
+| `lcd ir --node n`, `lcd c --node n`, `lcd lucid --node n` | one program in the IR, in C, in Lucid |
+
+## Limits
+
+- Each node that runs is its own program. A node with nodes inside it
+  is a separate program from them, and a packet passed between them
+  crosses a wire.
+- A node is written once and is one node; there are no node templates.
+- A `port` carries the same type in both directions. For different
+  types each way, use an `inport` and an `outport`.
+- A port chosen at run time is a number. A send through it is not
+  type-checked.
+- `include` is not supported inside a node.
+- A parser cannot `continue e;` for an event it has read into a
+  variable; it matches the event and continues to each case.
+
+Two nodes can attach to one array or table by an id
+(`IntArray.create_shared`, `open_shared`, extern openers). Each node's
+global is its own; the storage is shared at run time.
+
+# Part 4: Externs and compiling
 
 ## Externs
 
@@ -1021,9 +1351,9 @@ module Acl {
   extern fun t open(Sys.inst_id id);
   extern fun uint32 lookup(t acl, uint32 key);
 }
-Sys.inst_id ACL = Sys.fresh_inst_id();
-node a { global Acl.t acl = Acl.create(ACL, 4); .. }
-node c { global Acl.t acl = Acl.open(ACL); .. }
+module ids { Sys.inst_id ACL = Sys.fresh_inst_id(); }
+node a { global Acl.t acl = Acl.create(ids.ACL, 4); .. }
+node c { global Acl.t acl = Acl.open(ids.ACL); .. }
 ```
 
 Every node's constructors run before any node's openers. The interpreter
@@ -1085,10 +1415,10 @@ transform, and by pointer for a custom read, which advances `ptr` and
 
 ## Compiling to C
 
-`lcd c prog.lcd` prints one leaf as a C program for Lucid's C backend,
+`lcd c prog.lcd` prints one node as a C program for Lucid's C backend,
 choosing a packet driver with `--driver`: `rawsock` (raw sockets, the
 default), `lpcap` (pcap files), or `dpdk`. `-o dir` writes `lucidprog.c`,
-the runtime header, and a makefile. Use `--node name` for one leaf of a
+the runtime header, and a makefile. Use `--node name` for one node of a
 multi-node program.
 
 The C path does not require the Lucid subset below: per-port parsers,
@@ -1111,26 +1441,29 @@ the `lpcap` driver on them, run the interpreter on the same pcaps with
 
 ## Compiling to Lucid
 
-`lcd lucid prog.lcd` prints the program in Lucid, for one leaf of a
+`lcd lucid prog.lcd` prints the program in Lucid, for one node of a
 multi-node program with `--node name`. `--target tofino|c|switch`
 (default `switch`) sets the width of a port number. The output compiles
 with Lucid's interpreter, C compiler, and Tofino compiler, and the Lucid
-Lite interpreter is byte-compatible with Lucid's three targets. For
+Next interpreter is byte-compatible with Lucid's three targets. For
 that, the program must stay in the *interop subset*:
 
-- The program includes the framing library, `include <tofino_eth_base.lcd>;`.
-  It puts Lucid's Ethernet header (ethertype 666) in front of every
+- The program includes the framing library, `include <tofino_eth_base.lcd>;`,
+  and sends its events through it: `fun generate =
+  tofino_eth_base.generate_event;` and `fun generate_port =
+  tofino_eth_base.generate_port_event;`, or calls of the library's functions.
+  They put Lucid's Ethernet header (ethertype 666) in front of every
   tagged event the program generates, as Lucid does for its own
   background events. A sent value becomes a Lucid packet event and goes
   out as it is. A record header followed by an event, `(my_hdr, e)`, is
   sent as the header, `e`'s tag, and its fields, byte for byte as in the
   interpreter.
-- `main` is the library's entry, with nothing before it: leave `main` out
-  (a program that includes `tofino_eth_base` and declares no `main` gets
-  `tofino_eth_base.main`, which dispatches events and drops everything
+- `main` is the library's entry, with nothing before it: `parser main =
+  tofino_eth_base.main;` (it dispatches events and drops everything
   else), or write `continue tofino_eth_base.start(next, pkt);` with the
   program's own parser `next(tofino_eth_base.eth_t eth, bitstring pkt)`
-  for non-event packets. `next` may read and match events.
+  for non-event packets. `next` may read and match events. The ports
+  `main` reads are declared `: bitstring`.
 - No `Port.set_parser`, no event-typed parameters (an event is nested
   only in a sent value `(my_hdr, e)`), no value sent to itself (a packet
   event to self is undefined in Lucid), no arithmetic in parsers, and

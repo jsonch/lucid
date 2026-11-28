@@ -1,47 +1,54 @@
-Lucid Lite playground
+Lucid Next playground
 =====================
 
-This repo hosts a github pages site (jsonch.github.io/lucid) 
-with an experimental front end and web IDE for Lucid, 
-a network programming language. The syntax and feature set 
-supported here is an extension of the main Lucid codebase, 
-at github.com/princetonuniversity/lucid.
+This web page (jsonch.github.io/lucid) hosts a javascript-based 
+compiler, interpreter and IDE for Lucid Next, an experimental 
+network programming language. Lucid Next grew out of Lucid (github.com/princetonuniversity/lucid) and compiles to it, but also has new 
+syntax and language/compiler features that may  eventually roll 
+into Lucid.
 
-The web page in this repo has a compiler and interpreter that compiles 
-to JavaScript, so everything can run in the browser or be downloaded 
-and run locally with minimal dependencies.
+This site has a compiler to C or Lucid and interpreter all 
+translated into javascript, so everything can run in the browser 
+or be downloaded and run locally with minimal dependencies. 
 
-Below is an LLM-generated description of the web IDE.
 
 The page
 --------
 
-Open files are tabs in the two panes. A tab can be dragged to the other
-pane, closed with its x, renamed by double-clicking it. Files come from
-File > examples, File > open file, or by dropping them onto a pane; a
-file's extension says what it is: .lcd a program (or a library it
-includes), .in an interpreter input, .js or .c an extern module's source.
+There are 2 editor panes at the top, with tabs for files. Tabs 
+can be dragged back and forth, closed with the x, and renamed. 
+There are examples you can open in File > examples. 
+You can also open local files with File -> open file or by dragging 
+a lucid program into a pane. 
 
-The two selectors beside Run pick, among the open files, the program and
-the input. Run interprets that program on that input; Analyze and
-Compile work on that program. Every open file is beside the program when
-it compiles, so an included library or an extern source is just another
-tab. Cmd/Ctrl+Enter runs.
+- `.lcd` files are Lucid source
+- `.in` files are interpreter inputs
+- `.js` and `.c` files are extern module source code
 
-Results go to the output pane's "output" tab. Compile > c (raw socket)
-and c (dpdk), which pick the C program's I/O driver, instead open
-one tab per generated C file, named as the compiler would write it
-(lucidprog.c, or a/lucidprog.c per node of a multi-node program), and
-File > save output saves the tab you are looking at.
+The selectors to the right of `Run` pick the program and input trace 
+to use as input to the compiler or interpreter. 
 
-The examples menu is laid out by examples/index.txt beside the page:
-programs, inputs, libraries, externs, tofino programs. Opening a program
-also opens its input and the extern sources it names, and selects the
-pair for Run. The libraries are the compiler's built-in library, which a
-program includes as `include <memops.lcd>;`; a quoted include names an
-open tab instead. Most programs have a commented-out
-`// include <tofino_eth_base.lcd>;` line: uncomment it and Compile >
-lucid (tofino) works.
+- Run runs the interpreter on the input. Cmd/Ctrl+Enter is a hotkey for this
+- Analyze and compile do static analysis and compilation to various targets
+
+
+Analysis results go to the output pane's "output" tab. 
+
+The output of Compile > c (raw socket) and c (dpdk) create one tab 
+per generated C file, you can save them to your computer 
+with File > save output.
+
+The examples menu has various classes of examples to try. 
+Libraries used in programs can be built in to the compiler, or 
+point to other Lucid source files. Built-in libraries use the syntax 
+`include <memops.lcd>;`, while relative libraries use a quoted include.
+
+Not all programs compile to Lucid, there are a few restrictions. There are 
+two examples to look at that compile to Lucid: source_counter and counter. 
+These examples have a few commented-out lines that show how to get them 
+to compile to Lucid. It's not too difficult. Put the commented lines 
+in place of the `include <test_ports.lcd>;` line and then 
+Compile > lucid (tofino) should work.
 
 Interpreter input
 -----------------
@@ -53,11 +60,11 @@ The input is one JSON object per line (`#` starts a comment):
     {"get": "hits"}                                  read a global
     {"set": "hits", "index": 0, "value": 9}          write a global's cell
     {"time": 7500}                                   advance the clock
-    {"node": "a", ...}                               a line for one node
+    {"node": "a", "port": "ctl", ...}                a line for one node of a multi-node program
 
-Time in the interpreter is virtual: an event's stamp is the node's clock
-when it was dequeued, a delayed generate is due that many nanoseconds
-later, and the delayed events run in time order after the input ends.
+Time in the interpreter is virtual: an event's timestamp is the clock 
+at its node when it was dequeued for processing. Times are in 
+nanoseconds. 
 
 Downloading
 -----------
@@ -69,5 +76,5 @@ There is also an MCP server that you can start with `node lcd.js mcp`
 (tools lucid_check, lucid_run, lucid_compile, lucid_topology,
 lucid_examples; the docs and these examples as resources).
 
-Agents: start with llms.txt, beside this readme. It says how to get and
-run the compiler, and how to write a program with it.
+Agents: start with llms.txt, which tells you how to get and
+run the compiler, and write programs for it.

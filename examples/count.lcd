@@ -5,7 +5,7 @@
 // event leaves after the larger of its delay and the platform latency
 // (600 ns unless configured), so here the delay decides. The interpreter
 // runs the delayed events in time order after the input ends.
-// include <tofino_eth_base.lcd>;  // uncomment to compile to Lucid (Tofino)
+include <test_ports.lcd>;   // generate(e) sends to its recirculation port
 event count(uint32 n);
 
 handle count(uint32 n) {

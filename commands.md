@@ -31,7 +31,7 @@ usage: lcd <cmd> [-v] <file>
                              {"port": 1, "event": "ping", "args": [..]}  an event
                              {"get": "hit_count"}                       print a global
                              {"set": "hit_count", "index": 0, "value": 3}  write a cell
-                a multi-node program's lines name their node ("node": "a") and may name a port
+                a multi-node program's lines name their node ("node": "a"; the program itself is "main") and may name a port
   -v    trace execution on stderr (run only)
   --elab  with check: print the elaborated program instead of a summary
   -I dir  also search dir for `include "f";` files (after the including file's directory)

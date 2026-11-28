@@ -1,7 +1,14 @@
-// Source counter: count each source's packets, 
+// Source counter: count each source's packets,
 // and answer queries for a source's count.
+include <test_ports.lcd>;   // ports 1 to 8, which carry events, and a recirculation port
 include <memops.lcd>;
-// include <tofino_eth_base.lcd>;  // uncomment to compile to Lucid (Tofino)
+// To compile to Lucid (Tofino), replace `include <test_ports.lcd>;` by
+// these four lines: events then travel behind Lucid's ethernet header,
+// on ports that carry bytes to the library's parser.
+// include <test_byte_ports.lcd>;
+// include <tofino_eth_base.lcd>;
+// parser main = tofino_eth_base.main;
+// fun generate_port = tofino_eth_base.generate_port_event;
 
 // globals are data structures that persist across 
 // packets and events, IntArray is a built in.

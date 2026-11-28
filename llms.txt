@@ -1,6 +1,6 @@
-# Lucid Lite
+# Lucid Next
 
-> Lucid Lite is a data-plane programming language: packet parsers, event handlers, persistent state, and packets out of ports. It compiles to C and to Lucid (for the Tofino and Lucid's software switch). The compiler and interpreter are a single JavaScript file, lcd.js, which runs under Node or in the web IDE at https://jsonch.github.io/lucid/. Check and run every program you write with it.
+> Lucid Next is a data-plane programming language: packet parsers, event handlers, persistent state, and packets out of ports. It compiles to C and to Lucid (for the Tofino and Lucid's software switch). The compiler and interpreter are a single JavaScript file, lcd.js, which runs under Node or in the web IDE at https://jsonch.github.io/lucid/. Check and run every program you write with it.
 
 This file lives in https://github.com/jsonch/lucid, which serves the site. The repository holds the built compiler (lcd.js), the web IDE, the docs, and examples. It is not the compiler's source code, which is not public; don't look for it.
 
@@ -8,7 +8,7 @@ This file lives in https://github.com/jsonch/lucid, which serves the site. The r
 
 That repository is the original Lucid: an older, different language. Its docs, tutorials, `.dpt` programs, and `dpt`/`dptc` binaries do not apply here, and programs written from them will not compile. Don't web-search for "Lucid language" either; several unrelated projects share the name. Everything you need is in this repository.
 
-Lucid Lite programs end in `.lcd`. Interpreter inputs end in `.in` (one JSON object per line).
+Lucid Next programs end in `.lcd`. Interpreter inputs end in `.in` (one JSON object per line).
 
 ## Choose your route
 
@@ -65,7 +65,7 @@ Read the reference and examples below, then write the program and an input file.
 Don't write the whole program at once:
 
 1. Read Part 1 of the reference, then start from the closest example.
-2. Write a minimal version: the headers, a parser, and one handler. Type check it and fix every error before adding more.
+2. Write a minimal version: its ports (`include <test_byte_ports.lcd>;` gives eight that carry bytes to a `parser main`; `include <test_ports.lcd>;` eight that carry events, for a program with no parser), the headers, a parser, and one handler. Type check it and fix every error before adding more.
 3. Write an input file that exercises it, including cases that should be rejected, and run it.
 4. Compare the output with what you expected, then extend the program and repeat.
 5. If the program is headed for C, also run `node lcd.js c prog.lcd`. The C backend has layout rules that the type checker doesn't enforce.
@@ -74,7 +74,7 @@ If the user has no particular program in mind, suggest a stateful IPv4 firewall:
 
 ## The language
 
-The reference covers the whole language, the interpreter's input and output format, and compiling. Part 1 is enough for a single-switch program.
+The reference covers the whole language, the interpreter's input and output format, and compiling. Part 1 is enough for a single-switch program. Part 3 covers a program of several switches: nodes, ports with a direction and a type, and the wires between them.
 
 - https://raw.githubusercontent.com/jsonch/lucid/main/reference.md
 - https://jsonch.github.io/lucid/reference.md
@@ -87,7 +87,7 @@ Each program has an input of the same name, ending in `.in`.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/counter.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/counter.in: arrays, modules, and tagged events.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/count.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/count.in: delayed events and time.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/table_lib.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/table_lib.in: tables, in the subset that compiles to the Tofino.
-- https://raw.githubusercontent.com/jsonch/lucid/main/examples/nodes.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/nodes.in: a multi-node program.
+- https://raw.githubusercontent.com/jsonch/lucid/main/examples/nodes.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/nodes.in: a multi-node program: two nodes, typed one-way ports, and wires.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.lcd, https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.in, and https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.js: externs in JavaScript. (https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.c is the same module in C.)
 
 The same files are at https://jsonch.github.io/lucid/examples/NAME. The built-in libraries print with `node lcd.js stdlib NAME`.

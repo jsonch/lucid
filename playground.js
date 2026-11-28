@@ -17,7 +17,7 @@
 //     error report.
 //
 //   lcd.elab(programText) -> {ok, text}
-//     The type-checked program printed back as Lucid Lite source.
+//     The type-checked program printed back as Lucid Next source.
 //
 //   lcd.manifest(programText) -> {ok, text}
 //     `text` is a JSON topology: nodes, their ports (external/linked, with
