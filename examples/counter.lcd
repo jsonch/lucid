@@ -20,12 +20,12 @@ module counter {
   type t = { IntArray.t counts; uint32 size; };
 
   // create a counter
-  fun t create(comptime uint32 size) {
+  fun comptime t create(comptime uint32 size) {
     return t { counts = IntArray.create(size); size = size; };
   }
 
   // operation on a counter
-  fun void bump(t c, uint32 idx) {
+  fun void bump(comptime t c, uint32 idx) {
     match idx < c.size with
       | true -> IntArray.setm(c.counts, idx, memops.incr, 1);
       | _ -> drop();
@@ -35,14 +35,14 @@ module counter {
 // helper operations on an intarray in a module: two events, each with a
 // handler. A module's handlers run only in a program that says so (below).
 module IntArrayAsync {
-  event getAsync(IntArray.t arr, uint32 idx);
-  event getResult(IntArray.t arr, uint32 idx, uint32 val);
+  event getAsync(comptime IntArray.t arr, uint32 idx);
+  event getResult(comptime IntArray.t arr, uint32 idx, uint32 val);
 
-  handle getAsync(IntArray.t arr, uint32 idx) {
+  handle getAsync(comptime IntArray.t arr, uint32 idx) {
     generate_port(ingress_port(), getResult(arr, idx, IntArray.get(arr, idx)));
   }
 
-  handle getResult(IntArray.t arr, uint32 idx, uint32 val) {
+  handle getResult(comptime IntArray.t arr, uint32 idx, uint32 val) {
     drop();
   }
 }

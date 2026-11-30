@@ -1,0 +1,44 @@
+// References: an array and a function chosen at run time.
+//
+// An unmarked local, field or parameter of an array's or a function's
+// type holds a reference to one, and a use of it is a use of whichever
+// it is. Here a job, the function to run and the array to put the
+// result in, is built in one handler and carried in an event to
+// another. `lcd compile` shows what the uses become: a match on the
+// reference, with the call on each thing it can be.
+include <test_ports.lcd>;
+
+module ops {
+  fun uint32 twice(uint32 x) { return x + x; }
+  fun uint32 next(uint32 x) { return x + 1; }
+}
+
+global IntArray.t total = IntArray.create(1);
+global IntArray.t last = IntArray.create(1);
+
+type job_t = { fun<<uint32 -> uint32>> work; IntArray.t into; };
+
+event start(uint32 x);
+event finish(job_t job, uint32 x);
+
+handle start(uint32 x) {
+  job_t job = job_t { work = ops.twice; into = total; };
+  if (x > 9) { job = job_t { work = ops.next; into = last; }; }
+  generate(finish(job, x));
+}
+
+// `finish` can also arrive from outside, where a reference is whatever
+// number was written: each is used in the arm of a match that names
+// what it may be.
+handle finish(job_t job, uint32 x) {
+  match job.into with
+    | [total; last] -> {
+      match job.work with
+        | [ops.twice; ops.next] -> {
+          printf("%d: function %d, into array %d", x, job.work, job.into);
+          IntArray.set(job.into, 0, job.work(x));
+        }
+        | _ -> printf("no such function");
+    }
+    | _ -> printf("no such array");
+}

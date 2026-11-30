@@ -21,11 +21,11 @@ module sender {
   comptime fun t create(port to_recv) {
     return t { req_ct = IntArray.create(1); resp_ct = IntArray.create(1); to_recv = to_recv; };
   }
-  fun void send_req(t self, uint32 i) {
+  fun void send_req(comptime t self, uint32 i) {
     IntArray.setm(self.req_ct, 0, memops.incr, 1);
     generate_port(self.to_recv, proto.req(i));
   }
-  fun void on_resp(t self, uint32 i, uint32 r) {
+  fun void on_resp(comptime t self, uint32 i, uint32 r) {
     IntArray.setm(self.resp_ct, 0, memops.incr, 1);
     printf("resp %d -> %d", i, r);
   }
@@ -36,7 +36,7 @@ module receiver {
   comptime fun t create(port to_sender) {
     return t { seen = IntArray.create(1); to_sender = to_sender; };
   }
-  fun void on_req(t self, uint32 i) {
+  fun void on_req(comptime t self, uint32 i) {
     IntArray.setm(self.seen, 0, memops.incr, 1);
     generate_port(self.to_sender, proto.resp(i, i + 1));
   }

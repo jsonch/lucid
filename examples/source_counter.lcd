@@ -23,7 +23,7 @@ event count(uint8 src, uint32 n); // an answer to a query
 // update state, and generate new events.
 handle packet(uint8 src, uint8 dst) {
   IntArray.setm(counts, (uint32) src, memops.incr, 1);  // counts[src] += 1
-  generate_port(1, packet(src, dst));                   // port 1: onward
+  generate_port(test_ports[0], packet(src, dst));                   // port 1: onward
 }
 
 handle query(uint8 src) {

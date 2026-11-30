@@ -16,6 +16,8 @@ usage: lcd <cmd> [-v] <file>
                 program; --target tofino|c|switch (default switch) sets the port width
         c       compile, then print one leaf's program in C (through Lucid's C backend):
                 --node <name> picks the leaf; --driver rawsock|lpcap|dpdk (default rawsock);
+                --driver dpdk-multinode puts several nodes in one DPDK program, a C file each:
+                every node that runs, or those of --nodes a,b;
                 -o <dir> writes the C file and its makefile there instead of printing
         trace2pcap  turn the JSON input on stdin into one pcap per port in -o <dir> (in_PORT.pcap)
                 and ports.txt, the ports to bind; a compiled program and `replay` take them

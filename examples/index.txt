@@ -10,12 +10,14 @@ source_counter.lcd
 counter.lcd
 count.lcd
 nodes.lcd
+references.lcd
 hash.lcd
 [inputs]
 source_counter.in
 counter.in
 count.in
 nodes.in
+references.in
 hash.in
 table_lib.in
 [libraries]

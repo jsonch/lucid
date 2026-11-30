@@ -1,0 +1,8 @@
+{"port": 1, "event": "start", "args": [3]}
+{"port": 1, "event": "start", "args": [20]}
+{"get": "total"}
+{"get": "last"}
+# from outside: a job by its numbers (function 2 is ops.twice, array 2 is last), and one that names nothing
+{"port": 1, "event": "finish", "args": [{"work": 2, "into": 2}, 50]}
+{"port": 1, "event": "finish", "args": [{"work": 2, "into": 9}, 50]}
+{"get": "last"}

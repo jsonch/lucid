@@ -29,6 +29,7 @@ Part 4 covers externs and compiling to C and Lucid.
   - [Tables and actions](#tables-and-actions)
 - [Part 2: Structuring programs](#part-2-structuring-programs)
   - [Stages](#stages)
+  - [References](#references)
   - [Vectors and loops](#vectors-and-loops)
   - [Globals and constructors](#globals-and-constructors)
   - [Passing functions and state](#passing-functions-and-state)
@@ -50,6 +51,8 @@ Part 4 covers externs and compiling to C and Lucid.
   - [Compile-time checks](#compile-time-checks)
   - [Running and compiling](#running-and-compiling)
   - [Limits](#limits)
+  - [Node templates](#node-templates)
+  - [Locations and mobile references](#locations-and-mobile-references)
 - [Part 4: Externs and compiling](#part-4-externs-and-compiling)
   - [Externs](#externs)
   - [Compiling to C](#compiling-to-c)
@@ -84,7 +87,7 @@ handle ping(eth_t eth, uint32 n) {
 event passthrough(eth_t eth, bitstring payload);
 
 handle passthrough(eth_t eth, bitstring payload) {
-  generate_port(1, (eth, payload));
+  generate_port(test_ports[0], (eth, payload));
 }
 
 parser main(bitstring pkt) {
@@ -163,7 +166,7 @@ before its handler and before any use, but the handler may come later.
 
 | Form | Meaning |
 |---|---|
-| `T x = e;` | A top-level binding: a compile-time value, evaluated once when the program is checked. Usable in match patterns, as a vector length, and as a comptime argument. See [Stages](#stages). |
+| `T x = e;` | A top-level binding: a compile-time value, evaluated once when the program is checked. Usable in match patterns (a vector as a pattern, named or written out as `[a; b]`, takes any of its elements), as a vector length, and as a comptime argument. See [Stages](#stages). |
 | `type t = { T f; ... };` | A record type, packed on the wire with no padding. Cannot contain bitstrings. A record containing functions, globals, or `comptime` fields is a comptime record. |
 | `type t = T;` | A type alias. |
 | `global T x = e;` | Persistent state. `T` must be a global type such as `IntArray.t`, or a record or vector containing one. The initializer runs once, at compile time, and may allocate. See [Globals and constructors](#globals-and-constructors). |
@@ -207,7 +210,7 @@ before its handler and before any use, but the handler may come later.
 - `IntArray.t`: a persistent array of `uint32` cells.
 - `ExactTable.t<<K, I, M, R>>`, `TernaryTable.t<<K, I, M, R>>`: match tables. See [Tables and actions](#tables-and-actions).
 - `action<<I, M, R>>`: the type of a table action.
-- `fun<<T1, T2>>`, `parser<<...>>`, `handle<<...>>`: the types of function-likes, for parameters.
+- `fun<<T1, T2>>`, `parser<<...>>`, `handle<<...>>`: the types of function-likes, for parameters. A fun's type ends with its result when it has one: `fun<<T1, T2 -> R>>`.
 - `event{a, b}`, or a named `eventset`: an event value that is one of the listed events. Bare `event` means any event that does not itself carry a bare `event` parameter. `event{auto}`: an event set the compiler infers; on an event's parameter, one set for the whole program. See [Nested events](#nested-events).
 - `auto`: let the compiler infer this type. `'h` is an inferred type that must be the same everywhere it appears in one declaration.
 - `comptime T`: marks a parameter, local, record field, or function result as holding a compile-time value. This is a stage, not a type. See [Stages](#stages).
@@ -258,8 +261,11 @@ From loosest to tightest: `||`, `&&`, comparisons, `|`, `&`, the shifts,
 ## Ports and parsers
 
 **Ports.** A port is a handle, not an integer: `+ - &` and casts on a
-port are errors, and `Port.to_int` and `Port.of_int` convert between a
-port and its `uint16` number.
+port are errors, and a number is not a port. A port may be held in a
+local, compared (`==`, `!=`), matched against port names, printed (`%d`
+gives its value), and carried in an event or a sent value. Its value
+is a 16-bit number: its node's number above the port's own, which in a
+program of one node is the port's number.
 
 Every port a program receives on or sends to is one it declares. The
 word in front says what is on the other side of the port:
@@ -274,13 +280,15 @@ A plain `port p;` is for a node, whose other side the node around it
 connects (see [Nodes and wires](#nodes-and-wires)); a program with no
 nodes has no use for one.
 
-Ports are numbered from 1, in declaration order. A port may be named by
-that number where a name is not at hand: an integer literal in
-`generate_port` (`generate_port(1, e)`; a literal that is no declared
-port's number is an error), a comparison with
-`Port.to_int(ingress_port())`, a number in an input file. A send to a
-computed port (`Port.of_int(x)`) that is none of the program's sends
-nothing. A vector may be built from ports already declared: `port[2]
+Ports are numbered from 1, in declaration order. The number names the
+port outside the program: in an input file, and where a compiled
+program's ports are bound. In the program a port is named, and a number
+is not a port: `generate_port(1, e)` is an error. Ports compare with
+`==` and `!=` (`p != ingress_port()`), a `match` on a port takes port
+names as patterns, and `printf`'s `%d` prints a port's number.
+A port read from a packet or received in an event (`port p =
+read(pkt);`, an event's `port` parameter) is the port with the number
+read; a send to one that is none of the program's sends nothing. A vector may be built from ports already declared: `port[2]
 both = [inside; r];`.
 
 **Recirculation.** `generate(e)` sends to the program's recirc port, so
@@ -297,7 +305,7 @@ examples. `include <test_ports.lcd>;` gives eight external ports
 (`test_ports[0]` to `test_ports[7]`, numbered 1 to 8) and a recirc port
 (`test_recirc`, 9); they carry events, so a program of events and
 handlers needs nothing else: its inputs arrive on ports 1 to 8,
-`generate_port(2, e)` sends, `generate(e)` recirculates. `include
+`generate_port(test_ports[1], e)` sends, `generate(e)` recirculates. `include
 <test_byte_ports.lcd>;` gives the same ports carrying bytes, for a
 program with a `parser main` or one that sends packets. An element of a
 vector of ports prints as `"test_ports_0"` in the output; an input may
@@ -407,7 +415,6 @@ set it infers (see [Nested events](#nested-events)).
 | `Sys.time48()`, `Sys.time32()` | handlers, functions | The current event's timestamp in nanoseconds (48 bits, or the low 32). Every read during one event sees the same value. |
 | `Event.delay(e, d)` | handlers, functions | Event `e`, sent `d` nanoseconds (32 bits) after the generate that sends it. Only on an event a generate sends directly, never on one nested in another. |
 | `printf("fmt", args...)` | handlers, functions | Interpreter output: `%d` an integer, `%b` a boolean, `%%` a percent sign. A string literal can only be a printf argument. |
-| `Port.to_int(p)`, `Port.of_int(n)` | anywhere | A port's number as a `uint16`, and back. |
 | `IntArray.create(n)` | top-level initializers | A new array of `n` zeroed cells; `n` is comptime. |
 | `IntArray.get(a, i)`, `IntArray.set(a, i, v)` | handlers, functions | Read or write a cell. |
 | `IntArray.setm(a, i, f, x)` | handlers, functions | `a[i] = f(a[i], x)`, for a memop `f`. |
@@ -426,11 +433,13 @@ name but never `Sys.generate`.
 
 **Sending values.** `generate_port(p, v)` with `v` not an event sends
 `v`'s bytes with no tag, as a packet looks on a wire. A tuple sends its
-elements in order: `generate_port(1, (eth, ip, payload))` sends two
+elements in order: `generate_port(p, (eth, ip, payload))` sends two
 headers and then the payload, and `(hdr, e)` sends the header and then
 event `e`'s tag and fields. A value may hold integers, booleans, records,
 tuples, and vectors, and may end in an event or a `bitstring`; the rest
-must total whole bytes. A port cannot be sent (send `Port.to_int(p)`).
+must total whole bytes. A port, or a reference to a global or a function, is
+sent as its value, 16 bits, wherever it is in what is sent: a part of
+its own, or inside a record, a tuple or a vector.
 To handle such a packet, a parser reads it and continues to an ordinary
 event, as `passthrough` does in [A complete program](#a-complete-program).
 `generate(v)` sends a value to this switch's recirc port, which
@@ -475,6 +484,26 @@ and calling it twice in one handler is an error. Different `match` arms
 may touch different globals. Arrays inside a global record, and the
 elements of a global vector, count separately, ordered by field and by
 index. A table lookup and a table install are each an access.
+
+The order is that of the declarations, unless an `order` says another.
+`order` comes directly after a run of `global` declarations, names each
+of them once, and gives their order in the pipeline; the run keeps its
+place among the node's other globals. It is for a global whose
+initializer names one that it is used before: a table whose entries
+refer to arrays is looked up first, and its default entry names an
+array, which has to be declared before the table.
+
+```
+global IntArray.t misses = IntArray.create(1);
+global IntArray.t hits = IntArray.create(1);
+global ExactTable.t<<uint32, IntArray.t, uint8, IntArray.t>> which = ExactTable.create(8, [counter], counter, misses);
+order which, misses, hits;
+
+handle hit(uint32 key) {
+  IntArray.t c = ExactTable.lookup(which, key, 0);   // the table first
+  IntArray.setm(c, 0, memops.incr, 1);               // then the array it gives
+}
+```
 
 ```
 handle bump(uint32 i) {
@@ -545,65 +574,328 @@ the Tofino. See examples/table_lib.lcd.
 
 ## Stages
 
-A program has two stages. *Comptime* is when it is compiled: every
-top-level binding is evaluated once, in declaration order, and every
-function and parser is inlined into `main` and the handlers. *Runtime*
-is when packets flow.
+A program runs in two stages. This section covers what is evaluated
+when the program is compiled, how `comptime` marks it, and what the
+compiler specializes.
 
-Every binding (a parameter, local, record field, or function result)
-belongs to one stage. Functions and globals have no runtime form, so a
-binding of such a type is always comptime. Any other binding is runtime
-unless marked `comptime`. Top-level bindings are comptime without a
-marker. A parameter whose type is a type variable (`'c x`) is runtime
-unless marked, so it cannot receive a function or a global, or a record
-holding one: write `comptime 'c x` for that.
+### Two stages
+
+*Comptime* is when the program is compiled. *Runtime* is when packets
+arrive. Every binder (a parameter, a local, a record field, a function
+result) belongs to one stage: runtime unless marked `comptime`.
 
 ```
-uint32 K = 4;                                   // a top-level binding: comptime
-fun void f(comptime uint32 n, uint32 x) {..}    // one copy of f per value of n
-comptime uint32 next = n + 1;                   // a comptime local
-type cfg_t = { comptime uint32 slot; fun<<port, eth_t, bitstring>> send; };
+uint32 K = 3;                                              // a top-level binding: comptime
+fun void f(comptime uint32 n, uint32 x) { .. }             // n is comptime, x runtime
+comptime uint32 mask = n - 1;                              // a comptime local
+type cfg_t = { comptime uint32 slot; fun<<uint32>> out; }; // a comptime field
+fun comptime IntArray.t pick(comptime bool b) { .. }       // a comptime result
 ```
 
-A comptime binding must be given a *comptime expression*: a literal; the
-name of a function, global, or top-level binding; a comptime parameter
-or local; arithmetic on those; or a tuple or record built from them. A
-comptime local is never assigned. A record with a function, a global, or
-a `comptime` field is a comptime record, so all its fields are comptime.
-Comptime values never reach the wire.
+Comptime without the mark: a top-level binding, a `global`, and the
+locals of a `comptime fun`.
 
-A function can return a comptime value, and a call of it is then a
-comptime expression that the compiler folds to its value. The function
-must return that value on comptime control flow, since a global chosen by
-a packet field could not be substituted.
+A comptime binder is given a *comptime expression*:
+
+- a literal;
+- the name of a port, a global, a function, or a top-level binding;
+- a comptime parameter or local;
+- arithmetic on those; a tuple, record or vector built from them; a
+  field of a comptime record; an element of a comptime vector;
+- a call of a function whose result is comptime, with comptime
+  arguments where its parameters are.
+
+A comptime local is never assigned. A record with a comptime field is a
+comptime record: a binder of its type is comptime, and marked so.
+
+A comptime value has no bits at run time and is never on a wire.
+
+### What must be comptime
+
+- The length of a vector, the bound of a loop, a vector index, and a
+  shift amount.
+- A pattern of a `match`.
+- The list of actions a table is made with.
+- The ports of a wire and of `Port.set_parser`.
+- A binder of a handler's type (`handle<<..>>`). An event is the
+  handler chosen at run time.
+
+A parameter whose type is a type variable (`'c x`, `auto x`) is runtime
+unless marked.
+
+### Specialization
+
+The compiler makes a copy of a function, a parser, or a handler for
+each combination of comptime arguments it is used with, with the
+arguments written in. Functions and parsers are then inlined where they
+are called, so no call remains.
 
 ```
+uint32 K = 3;
 comptime fun uint32 plus(uint32 x, uint32 y) { return x + y; }
-uint32 K = plus(1, 2);
-fun IntArray.t pick(comptime bool second) { if (second) { return b; } else { return a; } }
-IntArray.t arr = pick(false);                  // arr is the global a
+uint32 SIZE = plus(K, 5);                                  // 8
+
+global IntArray.t[K] rows = [IntArray.create(SIZE) for i < K];
+
+fun void add(comptime uint32 k, comptime IntArray.t[k] rs, uint32 key) {
+  comptime uint32 mask = SIZE - 1;
+  for (i < k) { IntArray.setm(rs[i], key & mask, memops.incr, 1); }
+}
+
+handle go(uint32 x) { add(K, rows, x); }
 ```
 
-A `comptime fun` like `plus` has no runtime part at all. The compiler
-evaluates its calls during type checking, so `K` can size a vector or
-bound a loop (`uint32[K] v`, `for (i < K)`). A top-level initializer may
-only call such functions. A function with a runtime parameter that
-returns a comptime value, like `pick`, is folded only when it is inlined,
-so its result can be used as a value but not in a type. `fun comptime T
-f(..)` marks only the result as comptime.
+`lcd compile` shows the result, with nothing comptime left: the loop is
+unrolled, and each `rs[i]` is the array it names.
 
-`lcd compile` shows the result of inlining: nothing comptime remains.
-Handlers are the exception, since an event is generated asynchronously.
-An event with a comptime parameter becomes a separate event, with its
-own tag and handler copy, for each value it is used with, and an event
-with an `auto` parameter does the same for each type it is given. Such
-an event is a *family*. Its copies are numbered (`getResult__1`,
-`getResult__2`), and `lcd compile --manifest` lists each copy under
-`"instances"` with its event, tag, comptime values, and types. A family
-cannot have a fixed `@tag`. An input line injects a copy by naming the
-event and its comptime arguments (`"args": ["seen", 3]`), or by the
-copy's own name (`"event": "getResult__2"`), which is how to inject a
-copy made for a type.
+```
+handle go(uint32 x) {
+  uint32 key__1 = x;
+  IntArray.setm(rows_0, key__1 & 7, memops.incr, 1);
+  IntArray.setm(rows_1, key__1 & 7, memops.incr, 1);
+  IntArray.setm(rows_2, key__1 & 7, memops.incr, 1);
+}
+```
+
+`for (i < n)` runs its body once for each `i` from 0 to `n - 1`, with
+`i` a comptime local.
+
+### Events with comptime parameters
+
+A handler runs later than the code that sends its event, so it cannot
+be inlined. An event with a comptime parameter becomes one event for
+each argument it is used with, each with its own number and its own
+copy of the handler. The comptime argument is not carried.
+
+```
+event count(comptime IntArray.t a, uint32 i);
+handle count(comptime IntArray.t a, uint32 i) { IntArray.setm(a, i, memops.incr, 1); }
+
+handle go(uint32 x) {
+  generate(count(evens, 0));
+  generate(count(odds, 1));
+}
+```
+
+```
+event count__1@1(uint32 i);
+event count__2@2(uint32 i);
+handle count__1(uint32 i) { IntArray.setm(evens, i, memops.incr, 1); }
+handle count__2(uint32 i) { IntArray.setm(odds, i, memops.incr, 1); }
+```
+
+The copies are numbered in the order they are made. Such an event
+cannot be given a fixed number (`event e@5(..)`). `lcd compile
+--manifest` lists each copy with its number and its comptime arguments.
+An input to `lcd run` names a copy by the event and its comptime
+arguments (`"event": "count", "args": ["evens", 3]`), or by the copy's
+own name (`"event": "count__1"`).
+An event with an `auto` parameter is copied in the same way, for each
+type it is used with.
+
+### Comptime or runtime, for a reference
+
+A binder of a reference type (a port, a global, a function) can be
+either, and the two compile differently:
+
+| | `comptime IntArray.t a` | `IntArray.t a` |
+|---|---|---|
+| the argument | a comptime expression: a name | any expression |
+| the code | a copy for each argument | one copy |
+| a use of `a` | of the array named | a `match` over the arrays it can be |
+| in an event | an event for each argument; nothing carried | one event; a 16-bit number carried |
+| an event from outside | arrives as one of the copies, by its event number | carries a number, which the handler matches by name |
+
+```
+event bump(IntArray.t a, uint32 i);                  // one event, the array chosen at run time
+handle bump(IntArray.t a, uint32 i) {
+  match a with
+    | [evens; odds] -> IntArray.setm(a, i, memops.incr, 1);
+    | _ -> { }
+}
+```
+
+### Comptime functions
+
+`comptime fun` marks every parameter and the result comptime. The
+compiler evaluates a call of one while it checks the program, so the
+result can be used in a type: a vector's length, a loop's bound. A
+top-level initializer calls only such functions, and the builtins that
+make globals.
+
+`fun comptime T f(..)` marks only the result. A call of it is a
+comptime expression when its comptime arguments are, and is replaced by
+its value when it is inlined; the result can be used as a value, not in
+a type. Such a function returns on comptime control flow only.
+
+```
+fun comptime IntArray.t pick(comptime bool second) { if (second) { return b; } else { return a; } }
+IntArray.t arr = pick(false);                        // arr is the global a
+```
+
+## References
+
+Some values are references: a value that stands for a declared port,
+global or function. This section covers which types are reference
+types, what a program can do with a reference, and how a use of one is
+compiled.
+
+### Value types and reference types
+
+A value of a value type is its bits: `uint32`, `bool`, a record, tuple
+or vector of those, an event.
+
+A value of a reference type refers to something the program declares:
+
+| type | refers to |
+|---|---|
+| `port` | a declared port |
+| `IntArray.t`, `ExactTable.t<<..>>`, `TernaryTable.t<<..>>`, an extern global type | a `global` of that type |
+| `fun<<T1, T2 -> R>>` | a function with those parameters and that result (`fun<<T1, T2>>` for none) |
+| `parser<<T1, T2>>` | a parser |
+| `memop<<T1, T2>>` | a memop |
+| `action<<I, M, R>>` | an action |
+
+The name of a port, global or function is an expression of its
+reference type. There is no syntax to make a reference or to follow
+one: a reference is used by passing it to a builtin, or by calling it.
+
+### What a reference can do
+
+A reference can be:
+
+- held in a local, a record field, a tuple or a vector;
+- assigned, and passed to and returned from a function;
+- compared with `==` and `!=`;
+- matched against names;
+- printed with `%d`, as a number;
+- stored in a table's entry (an `IntArray` holds integers only);
+- carried in an event, or in a value sent, at any depth.
+
+```
+global IntArray.t evens = IntArray.create(4);
+global IntArray.t odds = IntArray.create(4);
+
+handle count(uint32 x) {
+  IntArray.t a = evens;                         // a reference to evens
+  if ((x & 1) == 1) { a = odds; }               // or to odds
+  IntArray.setm(a, x & 3, memops.incr, 1);      // on whichever it is
+}
+```
+
+### Using a reference
+
+| reference | use |
+|---|---|
+| a port | `generate_port(p, e)` |
+| a global | a builtin of its type, or an extern function of its module: `IntArray.setm(a, ..)`, `ExactTable.lookup(t, ..)` |
+| a fun | a call: `f(x)` |
+| a parser | `continue p(..)`, in a parser |
+| a memop, an action | passing it to a builtin: `IntArray.setm(a, i, m, x)`, `ExactTable.install(t, k, act, v)` |
+
+The compiler defunctionalizes references. A reference is represented by
+a number, 16 bits, and a use of one becomes a `match` on the number
+with one arm for each thing the reference can be, the use of that thing
+in the arm. `lcd compile` shows it; for `count` above:
+
+```
+handle count(uint32 x) {
+  uint16 a = (uint16) 1;
+  if (x & 1 == 1) { a = (uint16) 2; }
+  match a with
+    | 1 -> { IntArray.setm(evens, x & 3, memops.incr, 1); }
+    | 2 -> { IntArray.setm(odds, x & 3, memops.incr, 1); }
+}
+```
+
+What a reference can be is found by the compiler, from what the program
+assigns, passes and sends to it. A record has this for each of its
+fields. When a reference can be one thing, the use is of that thing and
+there is no `match`.
+
+### Matching on a reference
+
+A `match` on a reference tests which thing it is. A pattern is a name,
+or a vector of names for any of them, named or written out. In an arm
+the reference is known to be what the pattern names; in a later arm it
+is known not to be.
+
+```
+IntArray.t[2] counters = [evens; odds];
+
+handle bump(IntArray.t a, uint32 i) {
+  match a with
+    | counters -> IntArray.setm(a, i, memops.incr, 1);    // evens or odds
+    | _ -> printf("reference %d is not a counter", a);
+}
+```
+
+The scrutinee can be a local, a field of a local's record
+(`match job.into with ..`), or `ingress_port()`.
+
+### Rules
+
+- **A global is used once.** A handler uses each global at most once on
+  a path, and in order. A use of a reference counts as a use of each
+  global it can be, so one reference is used once: read and write
+  through it with a single call (`IntArray.update`), not two.
+- **A reference from outside may refer to nothing.** An event that
+  arrives on an external port carries whatever number was written. A
+  port that is no port of the program is one on which nothing is sent.
+  A global or a function is used only in the arm of a `match` that
+  names it, as in `bump` above.
+- **A function that is a value is a module's.** A fun, parser, memop or
+  action that is held, stored or sent is declared in a module, and has
+  no `comptime` parameter or result. One declared outside a module is
+  passed as a `comptime` argument.
+- **No recursion.** A function cannot come to call itself, by name or
+  through a reference.
+- **A table's actions are named.** The list of actions given to
+  `ExactTable.create` is written out; which of them an entry has is
+  chosen when it is installed.
+
+### In events and tables
+
+An event's parameter of a reference type carries the reference's
+number. The event is one event whatever is passed.
+
+A table's entry holds a reference when its action's install-time
+parameter or its result has a reference type. What a lookup returns can
+be anything an install put in the table, or its default entry.
+
+A record of a function and the state it works on is a continuation:
+
+```
+module ops {
+  fun uint32 twice(uint32 x) { return x + x; }
+  fun uint32 next(uint32 x) { return x + 1; }
+}
+global IntArray.t total = IntArray.create(1);
+global IntArray.t last = IntArray.create(1);
+
+type job_t = { fun<<uint32 -> uint32>> work; IntArray.t into; };
+
+event finish(job_t job, uint32 x);
+
+handle start(uint32 x) {
+  job_t job = job_t { work = ops.twice; into = total; };
+  if (x > 9) { job = job_t { work = ops.next; into = last; }; }
+  generate(finish(job, x));
+}
+
+handle finish(job_t job, uint32 x) {
+  match job.into with
+    | [total; last] -> {
+      match job.work with
+        | [ops.twice; ops.next] -> IntArray.set(job.into, 0, job.work(x));
+        | _ -> printf("no such function");
+    }
+    | _ -> printf("no such array");
+}
+```
+
+The two matches are there because `finish` can also arrive from
+outside.
 
 ## Vectors and loops
 
@@ -666,7 +958,7 @@ module foo {
     return t { a = IntArray.create(n); b = IntArray.create(n); n = n; };
   }
 
-  fun void bump(t x, uint32 i) {
+  fun void bump(comptime t x, uint32 i) {
     for (j < x.n) { .. }                     // x.n is comptime: it can bound a loop
     IntArray.setm(x.a, i & (x.n - 1), memops.incr, 1);
   }
@@ -702,15 +994,15 @@ module ip {
   type underlay_t = auto;                              // whatever headers sit below ip
   type send_t = fun<<port, (underlay_t, ip_t), bitstring>>;
 
-  event process(send_t send, underlay_t under, ip_t ip, bitstring payload);
+  event process(comptime send_t send, underlay_t under, ip_t ip, bitstring payload);
 
-  parser start(send_t send, underlay_t under, bitstring pkt) {
+  parser start(comptime send_t send, underlay_t under, bitstring pkt) {
     ip_t ip = read(pkt);
     continue process(send, under, ip, pkt);
   }
 
-  handle process(send_t send, underlay_t under, ip_t ip, bitstring payload) {
-    send(1, (under, ip), payload);
+  handle process(comptime send_t send, underlay_t under, ip_t ip, bitstring payload) {
+    send(ingress_port(), (under, ip), payload);
   }
 }
 ```
@@ -727,11 +1019,11 @@ fields can be called, continued to, and used directly:
 module lib {
   type ctx_t = { fun<<port, eth_t, bitstring>> send; IntArray.t counts; };
 
-  event process(ctx_t ctx, eth_t eth, uint32 idx, bitstring pl);
+  event process(comptime ctx_t ctx, eth_t eth, uint32 idx, bitstring pl);
 
-  handle process(ctx_t ctx, eth_t eth, uint32 idx, bitstring pl) {
+  handle process(comptime ctx_t ctx, eth_t eth, uint32 idx, bitstring pl) {
     IntArray.setm(ctx.counts, idx, memops.incr, 1);
-    ctx.send(1, eth, pl);
+    ctx.send(ingress_port(), eth, pl);
   }
 }
 
@@ -934,9 +1226,22 @@ Other facts:
 
 - `port[n] ps;` declares a vector of ports. It takes a direction,
   `external`, and a type like any port.
-- Ports are numbered from 1 in declaration order. `Port.to_int(p)`
-  gives the number, and `Port.of_int(n)` is the node's port `n`.
-- A port cannot be a run-time field of an event. Send its number.
+- Ports are numbered from 1 in declaration order. The number names
+  the port in an input, and where a compiled program's ports are bound.
+  In a program a port is named: a number is not a port.
+- A port is a value. It can be held in a local, compared with `==`,
+  matched against port names, printed with `%d`, and carried in an
+  event's parameter or in a value sent or read, as a part of its own or
+  inside a record, a tuple or a vector.
+- A port's value is a 16-bit number: its node's number in the top 6
+  bits, above the port's own number. Nodes that run are numbered from
+  0 in the order of their names, so in a program of one node a port's
+  value is its number. `lcd compile --manifest` lists each node's
+  number.
+- A port that arrives from outside the program is taken to be one of
+  the receiving node's: its node part is set to that node's, whatever
+  was written. If the node has no port of that number, nothing is sent
+  on it. A port sent out of the program is written whole.
 - `generate(e)` sends to the node's recirc port. A node may have
   several recirc ports; `generate(e)` requires exactly one.
 
@@ -969,9 +1274,66 @@ checks `v` against the port's type:
   record, or a tuple or vector of those, and may end in a `bitstring`
   or an event.
 
-A send to a port chosen at run time (`ingress_port()`,
-`Port.of_int(n)`) is not checked. If that port is an inport, or is no
-port of the node, nothing is sent.
+A port chosen at run time is one of a set of ports, and a send on it is
+checked for each: the port is the node's own, it can be sent on, and it
+carries what is sent. What the port may be:
+
+- `ingress_port()`: the node's ports that receive.
+- a local: the ports assigned to it.
+- an event's parameter: what the sends that reach the node put there,
+  the node's own, another node's over a wire, and its parser's. When
+  the event can come from outside the program, also any port of the
+  node.
+- a port read from a packet: any port of the node when the packet comes
+  from outside the program, and any port of the program when another
+  node sent it.
+
+A `match` on the port narrows it. In the arm of a port's name it is
+that port; in the arm of a vector of ports it is one of them; in a
+later arm it is none of the ports named before.
+
+```
+external inport a;
+external port b;
+event ping(uint32 x) {
+  match ingress_port() with
+    | b -> generate_port(ingress_port(), ping(x + 1));   // here it is b
+    | _ -> { }                                           // a: an inport
+}
+```
+
+A node cannot send on another node's port. It can carry one in an
+event, and send it back. Two patterns take a port by its node: `here`
+is a port of the node the code runs on, and `loc(p)` a port of the node
+at the far end of this node's port `p`.
+
+```
+match back with
+  | here      -> printf("mine");
+  | loc(to_x) -> generate_port(to_x, m.answer(back, n));   // x's: send it back to x
+  | _         -> printf("someone else's");
+```
+
+`here` and `loc` are words only in a pattern. `loc` of an external port
+is an error.
+
+A reference to a global (an array, a table, an extern global) follows
+the same rules. An event carries one as a parameter; a node uses only
+its own globals, and carries or returns another node's; `here` and
+`loc(p)` take one by its node. A reference from outside the program is
+one of the receiving node's or names none, and is used in the arm of a
+global's name. What a record holds is known for each field, and a
+`match` on a field narrows that field.
+
+```
+node x {
+  handle m.ask(IntArray.t into, uint32 n) { generate_port(to_y, m.ask(small, n)); }
+  handle m.answer(IntArray.t into, uint32 n) { IntArray.set(into, 0, n); }   // x's own again
+}
+node y {
+  handle m.ask(IntArray.t into, uint32 n) { generate_port(to_x, m.answer(into, n + n)); }
+}
+```
 
 ## Connecting ports
 
@@ -1103,11 +1465,15 @@ manifest, its name is `main`.
 A node sees:
 
 - its own declarations;
-- the modules of the nodes around it, including the program's;
+- the modules and the node templates of the nodes around it, including
+  the program's;
 - the ports of the nodes directly inside it.
 
 It sees nothing else: no global, port, function or constant of a node
 around it, and nothing of a sibling.
+
+An `extern` is declared in a module of the program, not in a module
+inside a node or a node template: what it names is implemented once.
 
 A module holds definitions and cannot refer to a global or a port
 except through an argument. It sees what the node it is declared in
@@ -1128,7 +1494,7 @@ used by several nodes goes in a module of a node around them all.
 
   ```
   module lib {
-    event scan(IntArray.t a, uint32 i) { IntArray.set(a, i, 0); if (i < 3) { generate(scan(a, i + 1)); } }
+    event scan(comptime IntArray.t a, uint32 i) { IntArray.set(a, i, 0); if (i < 3) { generate(scan(a, i + 1)); } }
   }
   node x {
     external inport ctl;
@@ -1199,17 +1565,18 @@ Restrictions:
 
 | | rejects |
 |---|---|
-| scope | a name of a node around this one that is not in a module; a name inside a sibling; anything but a port of an inner node; a module referring to a global or port other than through an argument |
+| scope | an `extern` in a module inside a node or a node template; a name of a node around this one that is not in a module or a template; a name inside a sibling; anything but a port of an inner node; a module referring to a global or port other than through an argument |
 | direction | a send on an inport, or into an inner outport; a parser on an outport, or on an inner inport; `->` not from an outport to an inport; `<->` or forwarding between ports of different direction; a `recirc inport` or `outport` |
 | connection | a port with nothing on its other side, or two things; a wire or a forward to an external or recirc port; a port forwarded twice |
 | types | a send that is not of its port's type; a wire whose sender's type is not at or below its receiver's; forwarding between ports of different types |
 | reading | a parser on an event port; a parser whose parameters are not its port's type; a `bitstring` port in a node with no `main` and no parser for it; a `main` beside event ports with no `bitstring` port to read; a tuple-typed port with no parser; a parser set on a forwarded port |
 | handlers | two handlers for one event in a node; `handle m.e = m.e;` for an event whose module declares no handler; an event carrying another node's port or global sent to a node whose handler uses it |
 | self-sends | `generate(e)` in a node with no recirc port, or with several; a node sending itself an event it has no handler for, or its parser continuing to one |
-| per program | a send to a literal number that is no port of the node; a global used twice on a path, or out of declaration order |
+| run-time references | a send on a port that may be another node's, an inport, or a port that does not carry what is sent; a use of a global that may be another node's, or that comes from outside and is not yet matched by name; `here` or `loc(p)` on one known at compile time; `loc` of an external port |
+| per program | a global used twice on a path, or out of order; an `order` that is not directly after the globals it names, or does not name each of them once |
 
-Not checked: a send to a port chosen at run time, and what arrives on
-an external port.
+Not checked: what arrives on an external port. A port's number read
+there that is no port of the node is a port on which nothing is sent.
 
 ## Running and compiling
 
@@ -1231,7 +1598,7 @@ wire. An input line names its node, and may name a port as declared:
 |---|---|
 | `lcd compile` | the whole lowered system, with the `node` blocks, ports and wires |
 | `lcd compile --node n` | one program |
-| `lcd compile --manifest` | JSON: tags; each program's ports (name, number, kind, direction, declared name) and globals; the connections; the external ports |
+| `lcd compile --manifest` | JSON: tags; each program's ports (name, number, kind, direction, declared name) and globals, and its template and arguments if it is made from one; the connections; the external ports |
 | `lcd compile --flows` | per wire, the events sent and what the far end accepts |
 | `lcd ir --node n`, `lcd c --node n`, `lcd lucid --node n` | one program in the IR, in C, in Lucid |
 
@@ -1240,11 +1607,8 @@ wire. An input line names its node, and may name a port as declared:
 - Each node that runs is its own program. A node with nodes inside it
   is a separate program from them, and a packet passed between them
   crosses a wire.
-- A node is written once and is one node; there are no node templates.
 - A `port` carries the same type in both directions. For different
   types each way, use an `inport` and an `outport`.
-- A port chosen at run time is a number. A send through it is not
-  type-checked.
 - `include` is not supported inside a node.
 - A parser cannot `continue e;` for an event it has read into a
   variable; it matches the event and continues to each case.
@@ -1252,6 +1616,364 @@ wire. An input line names its node, and may name a port as declared:
 Two nodes can attach to one array or table by an id
 (`IntArray.create_shared`, `open_shared`, extern openers). Each node's
 global is its own; the storage is shared at run time.
+
+
+## Node templates
+
+A node template is a node's body with parameters. A program makes
+nodes from it, one at a time or as a vector. This section covers
+declaring a template, making nodes, wiring them with loops, and using a
+node as a value.
+
+### An example
+
+```
+module proto { event foo(uint32 x); }
+
+node worker(comptime uint32 delta) {
+  inport  p_in  : event{proto.foo};
+  outport p_out : event{proto.foo};
+  global IntArray.t seen = IntArray.create(1);
+  handle proto.foo(uint32 x) {
+    IntArray.set(seen, 0, x);
+    generate_port(p_out, proto.foo(x + delta));
+  }
+}
+
+node pipeline {
+  external inport  p_in  : event{proto.foo};
+  external outport p_out : event{proto.foo};
+
+  node worker i1 = worker(1);
+  node worker i2 = worker(10);
+
+  p_in     -> i1.p_in;
+  i1.p_out -> i2.p_in;
+  i2.p_out -> p_out;
+}
+```
+
+`worker` is a template. `pipeline` makes two nodes from it and wires
+them. With the input line
+
+```
+{"node": "pipeline", "port": "p_in", "event": "proto.foo", "args": [5]}
+```
+
+`lcd run` prints `proto.foo(16)` leaving `pipeline` on `p_out`, and
+`pipeline.i1.seen` holds 5.
+
+### Syntax
+
+| written | meaning |
+|---|---|
+| `node t(comptime T x, ..) { .. }` | a template |
+| `node t n = t(a, ..);` | a node made from `t` |
+| `node t[k] ns = [t(i) for i < k];` | a vector of nodes made from `t` |
+| `ns[i]`, `n.p`, `ns[i].p` | a node of a vector; a port of a node |
+| `for (i < k) { .. }`, `if (c) { .. } else { .. }` | among declarations: wires for each `i`, or when `c` holds |
+| `t`, `t[k]` as a type | a node made from `t`; a vector of them |
+
+### Templates
+
+- **Parameters.** Each is marked `comptime`. Its type is a value type
+  (an integer, a boolean, a record, tuple or vector of those) or a
+  function type (`fun<<..>>`, `parser<<..>>`, `memop<<..>>`,
+  `action<<..>>`). In the body a parameter is a constant, and can be
+  used in a type: `node n(comptime uint32 k) { inport[k] ps; }`.
+- **The body** is a node's body: ports, globals, events, handlers,
+  parsers, modules, wires, `order`, `Port.set_parser`, nodes written in
+  place, and nodes made from other templates.
+- **Where it is declared.** In the body of a node, at the top of the
+  program, or in a module. It is seen where a module declared there
+  is: by that node and the nodes inside it. A module's template is
+  named through the module, `lib.stage`.
+- **What the body sees.** What a node declared in the template's place
+  would: its own declarations and parameters, and the modules and
+  templates around the template. It sees nothing of the place a node is
+  made from it.
+- A template does not make a node of itself, directly or through other
+  templates.
+
+### Making a node
+
+`node worker i1 = worker(1);` declares the node `i1`, as `global
+IntArray.t a = IntArray.create(8);` declares a global: `node`, the
+node's type, its name, and a call of the template.
+
+- An argument is a comptime expression, evaluated where the node is
+  made. It can use constants, the parameters of a template the
+  declaration is in, and the index of a comprehension.
+- The node has everything the template's body declares as its own. Two
+  nodes made from `worker` have two `seen` arrays. An event or a module
+  declared in the body is one for each node.
+- It is a node like one written in place. The node around it wires its
+  ports by name (`i1.p_in`), and it is named by its path, `pipeline.i1`,
+  in input and output lines, `--node` and the manifest.
+- A node is made in the body of a node or at the top of the program,
+  not in a module.
+
+### Vectors of nodes
+
+```
+node worker[3] ws = [worker(i + 1) for i < 3];     // or [worker(1); worker(2); worker(3)]
+```
+
+- `ws[i]` is a node and `ws[i].p_in` a port of it. The index is comptime.
+- The nodes are named `ws_0`, `ws_1`, `ws_2` wherever a node is named
+  by its path. No other declaration beside them has one of those names.
+- The length and the comprehension's bound are comptime integers.
+
+### Wires in a loop or under a condition
+
+Among a node's declarations, `for` writes its body once for each index
+and `if` writes one of its sides. A template for a chain of `n`
+workers:
+
+```
+node chain(comptime uint32 n) {
+  inport  p_in  : event{proto.foo};
+  outport p_out : event{proto.foo};
+  node worker[n] ws = [worker(i + 1) for i < n];
+
+  p_in -> ws[0].p_in;
+  for (i < n) {
+    if (i < n - 1) { ws[i].p_out -> ws[i + 1].p_in; }
+    else           { ws[i].p_out -> p_out; }
+  }
+}
+
+node chain c = chain(3);
+```
+
+- The bound and the condition are comptime.
+- A `for` or an `if` holds wires, `Port.set_parser` calls, and other
+  `for`s and `if`s. It holds no declaration.
+- Each wire written is checked as one written out: an index past the
+  end of a vector is an error, and so is a port wired twice.
+
+### A node as a value
+
+A node is a comptime value. Its type is the name of its template; a
+node written in place has its own name as its type. The node around it
+can pass it to a function and hold it in a vector.
+
+```
+node adder(comptime uint32 k) {
+  inport  p_in  : event{proto.foo};
+  outport p_out : event{proto.bar};
+  handle proto.foo(uint32 x) { generate_port(p_out, proto.bar(x + k)); }
+}
+
+node hub {
+  external inport start : event{proto.foo};
+  node adder a = adder(1);
+  node adder b = adder(2);
+  node adder[2] ws = [adder(i + 3) for i < 2];
+  adder[3] some = [a; ws[1]; b];                 // a vector of nodes already made
+
+  fun void kick(comptime adder w, uint32 x) { generate_port(w.p_in, proto.foo(x)); }
+
+  handle proto.foo(uint32 x) {
+    kick(ws[0], x);
+    for (i < 3) { kick(some[i], x); }
+  }
+  handle proto.bar(uint32 x) { printf("back %d", x); }
+}
+```
+
+- `w.p_in` is the port `p_in` of the node `w`. Two nodes are compared
+  with `==`. Nothing else is done with a node.
+- A binder of a node's type is marked `comptime`. A node is not carried
+  in an event, held at run time, or passed to a template.
+- The type says which ports the node has. Where the template takes the
+  length of a vector of ports from a parameter (`inport[k] ps;`), an
+  index into it is checked for the node passed.
+- A node is named by the node around it, so a function taking one is
+  called from that node's code.
+
+### How a template is checked
+
+- The names in a template's body are resolved where the template is
+  written.
+- Its types, and every other check, are made in each node made from it.
+  An error gives the place in the body and the declaration that made
+  the node. A template no node is made from is not type-checked.
+- Every port of a node made is connected, as for a node written in
+  place: wired, forwarded, or used by the code of the node around it.
+
+Errors specific to templates:
+
+| | rejects |
+|---|---|
+| calls | the wrong number of arguments, or one of the wrong type; an argument that is not comptime; an argument that is or holds a port, a global or a node |
+| declarations | a parameter not marked `comptime`; a node whose type is not a template, or not the template called; a template that makes a node of itself; a node made in a module; an `extern` in a template |
+| vectors | a different number of calls than the length; a name taken by a node of the vector |
+| loops and conditions | a declaration in a `for` or an `if`; a bound or a condition that is not comptime |
+| node values | a port the node has not; a binder of a node's type not marked `comptime`; a node where one of another template is expected |
+
+### What is compiled
+
+`lcd compile` prints the nodes made, each written out with its
+arguments, and no template, loop or condition. Each node that runs
+compiles to its own program, as any node does.
+
+`lcd compile --manifest` gives each node made from a template its
+`template` and its `args`:
+
+```
+{"node": "c.ws_2", "number": 2, "template": "worker", "args": {"delta": "3"}, ..}
+```
+
+### Limits of templates
+
+- A template is not given a port, a global, a node, or another
+  template.
+- A node's type names one template. There is no type for any node with
+  certain ports, so a function takes nodes of one template.
+- A function does not make a node or write a wire. Nodes and wires are
+  declared in a node's body or a template's.
+- An `extern` is declared in a module of the program, not in a
+  template.
+
+## Locations and mobile references
+
+A port and a global are at the node that declares them. This document
+covers where a reference can be used, where it can be sent, how the
+compiler checks it, and what a program can ask about a reference's
+node.
+
+### Located and mobile
+
+The *location* of a port or a global is the node whose body declares
+it. A program with no nodes is one node, and everything in it is there.
+
+- A reference to a port or a global is *located*: it is used only at
+  its location. A use is a send on the port, or a builtin on the
+  global.
+- A reference to a function (a fun, a parser, a memop, an action) is
+  *mobile*: it is used at any node. A function that is a value is
+  declared in a module, and a module's code reaches a node's ports and
+  globals only through references passed to it.
+- A value of a value type is mobile.
+
+Any reference, located or not, can be sent to another node, held there,
+compared, and sent on. Only its use is tied to its location.
+
+```
+module m {
+  event ask(IntArray.t into, uint32 n);
+  event answer(IntArray.t into, uint32 n);
+}
+node sw {
+  node x {
+    external inport go : event{m.ask};
+    port to_y : event{m.ask, m.answer};
+    global IntArray.t results = IntArray.create(1);
+    handle m.ask(IntArray.t into, uint32 n) { generate_port(to_y, m.ask(results, n)); }
+    handle m.answer(IntArray.t into, uint32 n) { IntArray.set(into, 0, n); }   // results: x's own
+  }
+  node y {
+    port to_x : event{m.ask, m.answer};
+    handle m.ask(IntArray.t into, uint32 n) {
+      generate_port(to_x, m.answer(into, n + n));    // sent on, not used
+    }
+  }
+  x.to_y <-> y.to_x;
+}
+```
+
+`x` sends `y` a reference to its array. `y` cannot use it, and returns
+it with the answer. At `x` it is used.
+
+### The check
+
+A type does not say a reference's location. The compiler finds, for
+each reference, the ports or globals it can be, by following every send
+from the node that sends it to the handler that receives it. A use is
+an error when the reference can be something at another node:
+
+```
+node y {
+  inport from_x : event{m.ask};
+  handle m.ask(IntArray.t into, uint32 n) { IntArray.set(into, 0, n); }
+}
+```
+
+```
+IntArray.set: the global may be sw.x.results, a global of node sw.x,
+and this runs on node sw.y; it comes here in what is sent at ..
+```
+
+The message names the thing, its node, and the send that brought the
+reference to this node. At `x`, in the first program, `into` in
+`m.answer` can only be `results`, since the only sends of `m.answer`
+that reach `x` carry what `x` sent: the use needs no test.
+
+A send on a port is checked in the same way, for each port the
+reference can be, and also that the port can be sent on and carries
+what is sent.
+
+### Asking where a reference is from
+
+Two patterns of `match` test a located reference's node:
+
+- `here`: it is at the node this code runs on.
+- `loc(p)`: it is at the node at the far end of this node's port `p`.
+
+```
+handle m.ask(IntArray.t into, uint32 n) {
+  match into with
+    | here -> IntArray.set(into, 0, n);                           // one of y's
+    | loc(to_x) -> generate_port(to_x, m.answer(into, n + n));    // one of x's: back to x
+    | _ -> printf("neither");
+}
+```
+
+In the arm of `here` the reference is known to be at this node, and in
+later arms known not to be. A name is a pattern too, and says which
+port or global the reference is; `here` says only that it is one of
+this node's. `here` and `loc` are words only in a pattern. They do not
+apply to a function, which has no location, and `loc` of an external
+port is an error.
+
+### A reference's number
+
+A located reference's number has two parts: the number of its node,
+above the number of the port or global within its node. A port's is its
+port number; a global's is its place among its node's globals, from 1.
+Nodes that run are numbered from 0 in the order of their names. With 16
+bits, 6 are the node's and 10 the rest.
+
+So a port and a global of two nodes are never the same reference, and
+in a program of one node a port's number is its port number. `%d`
+prints the whole number. `lcd compile --manifest` lists each node's
+number and the two widths.
+
+### From outside the program
+
+What arrives on an external port was written by something that is not
+a node of the program. A located reference in it is taken to be at the
+node that receives it: its node part is set to that node's, whatever
+was written. So an outside sender names a port or a global of a node by
+its number within that node.
+
+Such a reference may still refer to nothing, when the node has no port
+or global of that number. A port that is none is one on which nothing
+is sent. A global is used only in the arm of a `match` that names it,
+or a vector of names; `here` is not enough, since it tests the node and
+not the number within it.
+
+A reference written to an external port is written whole, with its
+node's number.
+
+### Limits of the check
+
+- A reference's location is not written in its type, and a function is
+  checked for it where a program calls it. An error in a library's
+  function names the program's send.
+- What a table holds is known for the table, not for each entry or each
+  field of an entry: a lookup can return anything any entry was given.
 
 # Part 4: Externs and compiling
 
@@ -1314,6 +2036,22 @@ A function takes at most one handle, only a constructor returns one (of
 its own module's type), and a handle never sits inside a record or
 vector.
 
+In C the handle is a pointer to a struct that the module's source
+declares, with the type's name and `_s` as the struct's tag. For
+`extern global type t` in module `Acl`:
+
+```
+typedef struct Acl_t_s { uint32_t n; uint32_t keys[64]; } *Acl_t;
+
+Acl_t Acl_create(uint32_t n) { Acl_t t = calloc(1, sizeof *t); t->n = n; return t; }
+```
+
+Keep a node's state in an extern global the node makes, as above: each
+global is its own, in every node. What a C source keeps in a `static`
+belongs to the process instead. Nodes compiled into one program
+(`--driver dpdk-multinode`) share it; nodes compiled apart, and the
+nodes of the interpreter, each have their own.
+
 **Payloads.** An `extern fun` with a `bitstring` parameter is a
 transform: called from a handler, it gets the rest of the packet and may
 change its bytes in place, but not its length. A generate afterwards
@@ -1333,7 +2071,7 @@ module vx {
   extern fun void xor_payload(bitstring pkt, uint8 key);
 }
 parser main(bitstring pkt) { eth_t eth = read(pkt); vx.hdr h = vx.read_hdr(pkt); continue tunneled(eth, h, pkt); }
-handle tunneled(eth_t eth, vx.hdr h, bitstring payload) { vx.xor_payload(payload, 0x55); generate_port(2, (eth, h, payload)); }
+handle tunneled(eth_t eth, vx.hdr h, bitstring payload) { vx.xor_payload(payload, 0x55); generate_port(test_ports[1], (eth, h, payload)); }
 ```
 
 **Sharing between nodes.** A constructor that takes a `Sys.inst_id`
@@ -1420,6 +2158,21 @@ choosing a packet driver with `--driver`: `rawsock` (raw sockets, the
 default), `lpcap` (pcap files), or `dpdk`. `-o dir` writes `lucidprog.c`,
 the runtime header, and a makefile. Use `--node name` for one node of a
 multi-node program.
+
+`--driver dpdk-multinode` compiles several nodes into one DPDK program:
+every node that runs, or those of `--nodes a,b`. `-o dir` writes a C
+file for each node (`node_<name>.c`), `lucidprog.c` for the process, a
+header they share, and a makefile that builds them together. A wire
+between two of the nodes is a queue inside the program. Every other
+port is bound to a DPDK port when the program starts, with `--port
+NODE.PORT:ID` after the EAL's arguments; `PORT` is the port's name or
+number. Nothing is received on the DPDK port an `outport` is bound to
+(under `dpdk` too). A node runs on the main core, or on the core `--core
+NODE:LCORE` names, one of those given to the EAL with `-l`; the nodes
+of a core take turns. A full queue drops what does not fit, and counts
+it. An extern
+module's C source is compiled once for the program, so the nodes share
+what it keeps in statics.
 
 The C path does not require the Lucid subset below: per-port parsers,
 drops anywhere in a handler, record and tuple event parameters, and

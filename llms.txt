@@ -74,7 +74,7 @@ If the user has no particular program in mind, suggest a stateful IPv4 firewall:
 
 ## The language
 
-The reference covers the whole language, the interpreter's input and output format, and compiling. Part 1 is enough for a single-switch program. Part 3 covers a program of several switches: nodes, ports with a direction and a type, and the wires between them.
+The reference covers the whole language, the interpreter's input and output format, and compiling. Part 1 is enough for a single-switch program. Part 3 covers a program of several switches: nodes, node templates, ports with a direction and a type, and the wires between them.
 
 - https://raw.githubusercontent.com/jsonch/lucid/main/reference.md
 - https://jsonch.github.io/lucid/reference.md
@@ -88,6 +88,7 @@ Each program has an input of the same name, ending in `.in`.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/count.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/count.in: delayed events and time.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/table_lib.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/table_lib.in: tables, in the subset that compiles to the Tofino.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/nodes.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/nodes.in: a multi-node program: two nodes, typed one-way ports, and wires.
+- https://raw.githubusercontent.com/jsonch/lucid/main/examples/references.lcd and https://raw.githubusercontent.com/jsonch/lucid/main/examples/references.in: references: an array and a function chosen at run time, held in a record and carried in an event.
 - https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.lcd, https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.in, and https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.js: externs in JavaScript. (https://raw.githubusercontent.com/jsonch/lucid/main/examples/hash.c is the same module in C.)
 
 The same files are at https://jsonch.github.io/lucid/examples/NAME. The built-in libraries print with `node lcd.js stdlib NAME`.
