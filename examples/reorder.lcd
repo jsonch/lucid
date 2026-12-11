@@ -1,0 +1,47 @@
+// A reorder buffer, with an event array.
+//
+// `data(seq, p)` events arrive out of order and are sent on in the order
+// of their sequence numbers, from 0. An event array holds the ones that
+// come early: a cell holds a whole event, payload and all, until the
+// program releases it, and a released event is generated to the switch
+// itself and handled by its own handler.
+//
+// An event that comes early waits in the cell of its number. One that
+// comes when it is due is sent, and the cell of the next number is
+// released: what waited there comes back as a `data` event, finds itself
+// due, is sent, and releases the cell after it. A cell with nothing
+// waiting holds `none()`, whose handler ends the run.
+//
+// A program never reads a cell. What it must know about the waiting
+// events it keeps itself: here, the number that is due.
+include <memops.lcd>;
+
+event data@1(uint32 seq, bitstring p);
+event none@2();
+
+external inport rx : event{data};
+external outport tx : event{data};
+recirc port r;                        // where a released event comes back
+
+global IntArray.t next = IntArray.create(1);
+global EventArray.t buf = EventArray.create(8, none());
+
+// the number that is due: one more, once the event with that number has come
+memop uint32 step(uint32 due, uint32 seq) { if (due == seq) { return due + 1; } else { return due; } }
+
+handle data(uint32 seq, bitstring p) {
+  uint32 due = IntArray.update(next, 0, memops.get, 0, step, seq);
+  if (seq == due) {
+    generate_port(tx, data(seq, p));              // due: it is sent
+    EventArray.release(buf, (seq + 1) & 7);       // and the next one is let go, if it is waiting
+  } else {
+    if (seq > due) {
+      printf("%d waits for %d", seq, due);
+      EventArray.set(buf, seq & 7, data(seq, p)); // early: it waits in the cell of its number
+    } else {
+      printf("%d is late: dropped", seq);
+    }
+  }
+}
+
+handle none() { printf("nothing waiting"); }      // a release found nothing waiting

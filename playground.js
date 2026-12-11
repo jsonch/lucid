@@ -37,7 +37,13 @@
 //     "dpdk"; the menu offers rawsock and dpdk. `text` is the C files of the bundle one
 //     after another, `files` every file of it as {name, text}:
 //     lucidprog.c, the extern modules' sources and generated headers,
-//     lucid_rt.h, makefile -- what `lcd c -o dir` writes.
+//     lucid_rt.h, makefile (Makefile and run.sh for dpdk), and but for
+//     lpcap lucid_ring.h (for a process at the other end of a ring
+//     port) -- what `lcd c -o dir` writes.
+//     With the driver "dpdk-multinode" the bundle is one DPDK program of
+//     several nodes, a C file each (node_a.c, .., lucidprog.c,
+//     lucid_nodes.h, Makefile, run.sh): every node of the program when
+//     `node` is null, or the one named.
 //
 //   lcd.lucid(programText, node, target) -> {ok, text}
 //     Lowers `node` to the hardware-targetable Lucid subset for the named
@@ -99,7 +105,9 @@
 // pick the program (which Analyze and Compile use too) and the input
 // among them. Results go to the output pane's "output" tab, except
 // Compile > c (either driver), which opens one closable tab per generated
-// C file. It is
+// C file (lucid_ring.h, the same for every program, is left out). The
+// Compile > download entries save a bundle, every file `lcd c -o dir`
+// writes, as a .zip. It is
 // driven through `window.playground` (defined below, next to the panes):
 //
 //   playground.files() -> string[]
@@ -143,6 +151,19 @@
 //     one, as the compiler call returned it (before highlighting).
 //   playground.closeOutput(name) -> bool
 //     Closes a generated file's tab ("output" cannot be closed).
+//   playground.bundle(driver) -> {ok, text, name, files, bytes}
+//     The selected program's C bundle for `driver` ("rawsock", "dpdk" or
+//     "dpdk-multinode") as a .zip, without saving it: `name` is the
+//     archive's name (counter-rawsock.zip), `files` the paths in it,
+//     `bytes` the archive (a Uint8Array). It holds every file
+//     `lcd c -o dir` writes, under one folder named after the program
+//     and the driver (counter-rawsock/), with a folder per node inside
+//     it for a multi-node program under rawsock or dpdk (one
+//     `lcd c --node n -o dir/n` each); dpdk-multinode is one program of
+//     all the nodes, in the one folder. run.sh is marked executable. On
+//     a compile error, {ok: false, text} and no archive. The Compile >
+//     download entries ("compile-c-zip", "compile-c-dpdk-zip",
+//     "compile-c-dpdk-multinode-zip") save it.
 //   playground.command(id) -> bool
 //     Runs the menu entry with that id (the ids are listed with the menus
 //     at the end of this file, e.g. "analyze-typecheck", "compile-c",
@@ -444,6 +465,7 @@ window.playground = {
     }
     return false;
   },
+  bundle: driver => bundle(driver),
 };
 
 // ---- light and dark ----
@@ -552,17 +574,89 @@ function perNode(f, lang, what) {
 // Compile > c (raw socket) and c (dpdk): the generated files, one tab each,
 // named as the compiler writes them, in a directory per node for a
 // multi-node program (the layout `lcd c -o` writes for each node); the
-// makefile, run script and the user's own extern sources (open files) are
-// left out
+// makefile, run script, the user's own extern sources (open files) and
+// lucid_ring.h (the same for every program) are left out: the Compile >
+// download entries save them all
 function compileC(driver, driverName) {
   const nodes = lcd.nodes(program());
   const one = (n, dir) => {
     const what = `C (${driverName} driver)${n ? ", node " + n : ""}`;
     const r = lcd.c(program(), n, driver);
     if (!r.ok) return [{ name: `${dir}lucidprog.c`, r, lang: "c", what }];
-    return r.files.filter(f => (f.name.endsWith(".c") || f.name.endsWith(".h")) && !files.has(f.name)).map(f => ({ name: dir + f.name, r: { ok: true, text: f.text }, lang: "c", what }));
+    return r.files.filter(f => (f.name.endsWith(".c") || f.name.endsWith(".h")) && f.name !== "lucid_ring.h" && !files.has(f.name)).map(f => ({ name: dir + f.name, r: { ok: true, text: f.text }, lang: "c", what }));
   };
   showFiles(nodes.length === 0 ? one(null, "") : nodes.flatMap(n => one(n, `${n}/`)));
+}
+
+// ---- a C bundle as a .zip ----
+// The archive is written here, with no library: every file stored as it
+// is (not compressed), a local header before each and the central
+// directory after them all. A file's Unix mode goes in the directory's
+// external attributes, so run.sh unzips executable.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+const crc32 = b => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+// [{name, text, mode}] -> the archive's bytes (names and text as UTF-8)
+function zip(entries) {
+  const enc = new TextEncoder(), now = new Date();
+  const time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1;
+  const date = Math.max(0, now.getFullYear() - 1980) << 9 | (now.getMonth() + 1) << 5 | now.getDate();
+  const record = (n, f) => { const b = new Uint8Array(n); f(new DataView(b.buffer)); return b; };
+  const local = [], central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = enc.encode(e.name), data = enc.encode(e.text), crc = crc32(data);
+    // the fields a local header and a directory entry share, from the flags (bit 11: UTF-8 names) on
+    const shared = (v, o) => {
+      v.setUint16(o, 0x0800, true); v.setUint16(o + 2, 0, true);                    // flags; method 0, stored
+      v.setUint16(o + 4, time, true); v.setUint16(o + 6, date, true);
+      v.setUint32(o + 8, crc, true); v.setUint32(o + 12, data.length, true); v.setUint32(o + 16, data.length, true);
+      v.setUint16(o + 20, name.length, true);
+    };
+    local.push(record(30, v => { v.setUint32(0, 0x04034b50, true); v.setUint16(4, 10, true); shared(v, 6); }), name, data);
+    central.push(record(46, v => {
+      v.setUint32(0, 0x02014b50, true); v.setUint16(4, 3 << 8 | 20, true); v.setUint16(6, 10, true);  // made on Unix
+      shared(v, 8);
+      v.setUint32(38, ((0o100000 | (e.mode || 0o644)) << 16) >>> 0, true);         // a regular file and its mode
+      v.setUint32(42, offset, true);
+    }), name);
+    offset += 30 + name.length + data.length;
+  }
+  const size = central.reduce((n, b) => n + b.length, 0);
+  const end = record(22, v => { v.setUint32(0, 0x06054b50, true); v.setUint16(8, entries.length, true); v.setUint16(10, entries.length, true); v.setUint32(12, size, true); v.setUint32(16, offset, true); });
+  const out = new Uint8Array(offset + size + 22);
+  let at = 0;
+  for (const b of [...local, ...central, end]) { out.set(b, at); at += b.length; }
+  return out;
+}
+// the selected program's C bundle for [driver] ("rawsock", "dpdk",
+// "dpdk-multinode") as an archive: every file `lcd c -o dir` writes,
+// under one folder named after the program and the driver. A multi-node
+// program has a folder per node in it (what `lcd c --node n -o dir/n`
+// writes for each), but under dpdk-multinode, which is one program of
+// all the nodes. {ok, text, name, files, bytes}, or {ok: false, text}
+// with the compiler's report.
+function bundle(driver) {
+  if (!selects.program.value) return { ok: false, text: "no program is open: File > open, or new program" };
+  const src = program(), nodes = lcd.nodes(src);
+  const top = `${selects.program.value.replace(/\.lcd$/, "")}-${driver}`;
+  const parts = driver === "dpdk-multinode" || nodes.length === 0 ? [["", lcd.c(src, null, driver)]] : nodes.map(n => [`${n}/`, lcd.c(src, n, driver)]);
+  const bad = parts.find(([, r]) => !r.ok);
+  if (bad) return { ok: false, text: bad[1].text };
+  const entries = parts.flatMap(([dir, r]) => r.files.map(f => ({ name: `${top}/${dir}${f.name}`, text: f.text, mode: f.name.endsWith(".sh") ? 0o755 : 0o644 })));
+  const names = entries.map(e => e.name);
+  return { ok: true, text: names.join("\n"), name: `${top}.zip`, files: names, bytes: zip(entries) };
+}
+// Compile > download ..: save the bundle; a compile error goes to the
+// output pane and nothing is saved
+function downloadBundle(driver, driverName) {
+  const b = bundle(driver), what = `C (${driverName} driver) as a .zip`;
+  if (!b.ok) return show({ ok: false, text: b.text }, null, what);
+  saveBlob(b.name, new Blob([b.bytes], { type: "application/zip" }));
+  show({ ok: true, text: `saved ${b.name}:\n${b.text}` }, null, what);
 }
 
 // ---- the examples: the files in examples/ beside the page ----
@@ -700,6 +794,11 @@ menus.compile = () => [
   { id: "compile-c-dpdk", label: "c (dpdk)", action: act(() => compileC("dpdk", "DPDK")) },
   { id: "compile-tofino", label: "lucid (tofino)", action: act(() => perNode(n => lcd.lucid(program(), n, "tofino"), "lucid", "Lucid (tofino)")) },
   { id: "compile-ir", label: "intermediate representation", action: act(() => perNode(n => lcd.ir(program(), n, true), "lcd", "intermediate representation (nested events flattened)")) },
+  "-",
+  // the whole bundle, makefile and all, as `lcd c -o dir` writes it
+  { id: "compile-c-zip", label: "download c (raw socket) .zip", action: act(() => downloadBundle("rawsock", "raw socket")) },
+  { id: "compile-c-dpdk-zip", label: "download c (dpdk) .zip", action: act(() => downloadBundle("dpdk", "DPDK")) },
+  { id: "compile-c-dpdk-multinode-zip", label: "download c (dpdk multi-node) .zip", action: act(() => downloadBundle("dpdk-multinode", "DPDK multi-node")) },
 ];
 menus.tabs = () => hiddenTabs.map(n => ({ id: `tab-${slug(n)}`, label: n, action: () => { active = n; render(); } }));
 

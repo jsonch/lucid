@@ -36,7 +36,15 @@ Analysis results go to the output pane's "output" tab.
 
 The output of Compile > c (raw socket) and c (dpdk) create one tab 
 per generated C file, you can save them to your computer 
-with File > save output.
+with File > save output. The tabs leave out the build files and 
+`lucid_ring.h` (it is the same for every program).
+
+Compile > download c (raw socket) .zip, download c (dpdk) .zip and 
+download c (dpdk multi-node) .zip save everything `lcd c -o dir` 
+writes as one archive: the C, the makefile (and `run.sh` for dpdk), 
+`lucid_ring.h`, and the sources and generated headers of extern 
+modules. Unzip it and run `make`. A multi-node program gets a folder 
+per node; dpdk multi-node is one program of all the nodes.
 
 The examples menu has various classes of examples to try. 
 Libraries used in programs can be built in to the compiler, or 

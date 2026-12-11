@@ -27,6 +27,7 @@ Part 4 covers externs and compiling to C and Lucid.
   - [Memops](#memops)
   - [Global access order](#global-access-order)
   - [Tables and actions](#tables-and-actions)
+  - [Event arrays](#event-arrays)
 - [Part 2: Structuring programs](#part-2-structuring-programs)
   - [Stages](#stages)
   - [References](#references)
@@ -115,11 +116,25 @@ starting with `#` are comments, and blank lines are ignored.
 {"port": 1, "bytes": "000000000002 000000000001 0800 ..."}   a packet arriving on port 1
 {"port": 1, "event": "ping", "args": [{"dmac": 2, "smac": 1, "ety": 0}, 3]}
                                                               run an event's handler directly
+{"port": "reqs", "value": {"a": 20, "b": 22}}                 a value, on a port typed with one
 {"get": "seen"}                                               print a global
 {"set": "seen", "index": 0, "value": 9}                       write an array cell
 {"time": 7500}                                                advance the clock
 {"config": {"latency_ns": 1000}}                              set the platform latency
 ```
+
+A `config` line applies to the lines after it: what the lines above it
+started runs to its end first.
+
+A line is handled when it is read, and what it makes the program send
+is printed before the next line is read. So another process can drive
+a program through `lcd run`'s input and output, a line at a time. Any
+line may carry `"id": X`, and a line may be an id alone. Once such a
+line is handled, the interpreter prints `{"idle": X}` if nothing is
+scheduled: everything the lines so far led to has run and is printed
+above it. After a line with a time, something may be scheduled for
+later; it then prints `{"waiting": X, "until": T}`, with the time of
+the earliest.
 
 A packet or an event arrives on a port of the program, named by its
 number or its name (`"port": "inside"`): a line with no port, or with a
@@ -130,7 +145,10 @@ that includes them (below).
 Packet bytes are hex in network order and may contain spaces. Event
 arguments are given in order: a record as an object with its fields by
 name, a comptime argument by name (`"args": ["seen", 3]`), and a nested
-event as `{"event": "e", "args": [..]}`. An integer too large for a
+event as `{"event": "e", "args": [..]}`. A `"value"` is for a port typed
+with a value and no bytes after it (`port p : req_t;`), and is written
+as an output line shows one: a record as an object or as a list of its
+fields in order, a tuple or a vector as a list. An integer too large for a
 machine integer is written as a string (`"0xffffffffffffffff"`).
 
 Globals are named as in the lowered program (`lcd compile` shows it): an
@@ -141,7 +159,9 @@ The output is also one JSON object per line. Each `printf` prints
 prints its port, its event name, the decoded arguments, and the bytes,
 or for a sent value, `{"port": 1, "value": [...], "bytes": "..."}`; a
 declared port prints by name (`"port": "out"`). A `get` prints the
-global's value. `lcd run -v` traces every parser, handler, read, and
+global's value. A packet that does not parse, at a node with no handler
+of `Parse.failure`, prints `{"port": 1, "dropped": "does not parse",
+"bytes": "..."}`. `lcd run -v` traces every parser, handler, read, and
 generate on stderr, and says why a packet was dropped.
 
 **Time.** Every node has a clock in nanoseconds, starting at 0, and an
@@ -150,8 +170,9 @@ its arrival time: the clock advances to T, running whatever was due by
 then (delayed events, recirculations), and then the line's event is
 handled. If T is earlier than the clock, the event is handled at the
 clock's value. A line without a time arrives after everything scheduled
-so far, including self-generated events, so a program that never mentions
-time needs none. A generated event leaves after the larger of its
+so far, and everything it leads to is run before the next line is read,
+delayed and self-generated events too: the clock goes forward as far as
+they need. So a program that never mentions time needs none. A generated event leaves after the larger of its
 `Event.delay` and the platform latency (`"latency_ns"`, 600 ns by
 default): a self-generated event arrives then, and an event sent over a
 wire arrives `"link_ns"` (0 by default) after that.
@@ -170,6 +191,7 @@ before its handler and before any use, but the handler may come later.
 | `type t = { T f; ... };` | A record type, packed on the wire with no padding. Cannot contain bitstrings. A record containing functions, globals, or `comptime` fields is a comptime record. |
 | `type t = T;` | A type alias. |
 | `global T x = e;` | Persistent state. `T` must be a global type such as `IntArray.t`, or a record or vector containing one. The initializer runs once, at compile time, and may allocate. See [Globals and constructors](#globals-and-constructors). |
+| `global T x@3 = e;` | A global with a fixed number, for a reference to it sent from the outside world. See [A reference's number](#a-references-number). |
 | `event e(params);` | A message. On the wire: a 16-bit tag, then the parameters. |
 | `event e@7(params);` | An event with a fixed tag, for interfacing with the outside world. |
 | `handle e(params) { ... }` | The handler for event `e`, with the same parameters. One per event per node. The name may be qualified (`handle proto.resp`). |
@@ -181,7 +203,7 @@ before its handler and before any use, but the handler may come later.
 | `action R f(I x)(M y) { ... }` | A table action. See [Tables and actions](#tables-and-actions). |
 | `external port p;`, `recirc port r;`, `port p;` | A port of this switch: one whose other side is the outside world, the switch itself (`generate(e)` sends there), or whatever the node around this one connects it to. `port[n] ps;` is a vector of them. See [Ports and parsers](#ports-and-parsers). |
 | `inport p;`, `outport p;` | A one-way port; `port p;` is a pair of the two. See [Nodes and wires](#nodes-and-wires). |
-| `port p : T;` | What the port carries: `event{a, b}`, `event`, `bitstring`, or `(T1, .., bitstring)`. See [Nodes and wires](#nodes-and-wires). |
+| `port p : T;` | What the port carries: `event{a, b}`, `event`, `bitstring`, a value's type such as `uint32` or a record, or a tuple of values that may end in `bitstring`. See [Nodes and wires](#nodes-and-wires). |
 | `Port.set_parser(p, f);` | Give port `p` (or every port in a vector) its own entry parser. |
 | `a.p <-> b.q;`, `a.o -> b.i;` | A wire: two `port`s joined, or an `outport` to an `inport`; two vectors of one length element by element. See [Nodes and wires](#nodes-and-wires). |
 | `handle m.e = m.e;` | The node's handler for `m.e` is the one module `m` declares. See [Nodes and wires](#nodes-and-wires). |
@@ -208,6 +230,7 @@ before its handler and before any use, but the handler may come later.
 - Records, declared with `type`, built as `t { f = e; ... }`, and accessed as `x.f`.
 - `T[n]`: a vector of `n` values of type `T`, where `n` is comptime. See [Vectors and loops](#vectors-and-loops).
 - `IntArray.t`: a persistent array of `uint32` cells.
+- `EventArray.t`: cells that each hold an event until it is released. See [Event arrays](#event-arrays).
 - `ExactTable.t<<K, I, M, R>>`, `TernaryTable.t<<K, I, M, R>>`: match tables. See [Tables and actions](#tables-and-actions).
 - `action<<I, M, R>>`: the type of a table action.
 - `fun<<T1, T2>>`, `parser<<...>>`, `handle<<...>>`: the types of function-likes, for parameters. A fun's type ends with its result when it has one: `fun<<T1, T2 -> R>>`.
@@ -315,7 +338,8 @@ includes neither and declares no ports has none: a send to a port, a
 
 **What a port carries, and entry parsers.** A port may say what is sent
 on it: `external port p : bitstring;` (bytes), `: event{a, b}` or `:
-event` (events), `: (T1, .., bitstring)` (values in front of bytes).
+event` (events), `: T` or `: (T1, .., Tn)` (a value, or several), `:
+(T1, .., bitstring)` (values in front of bytes).
 With no type written a port carries events, which go to their handlers
 by tag with no parser. Any other port is read by a parser:
 `Port.set_parser(p, f);` at the top level gives port `p` (or every port
@@ -351,7 +375,8 @@ cycle; only events can loop.
 
 **Reading an event.** A parser may read an event, `event e = read(pkt);`
 for any event or `event{a, b} e = read(pkt);` for one of a set, and must
-then either match it right away or pass it straight to a continue. An
+then either match it right away, pass it straight to a continue, or
+continue to it (`continue e;`). Nothing more is parsed after it. An
 event pattern names the event and its fields:
 
 ```
@@ -366,21 +391,65 @@ parser main(bitstring pkt) {
 
 A field pattern is a name, bound in the arm, or `_`. Each event may be
 named once. Over bare `event` a `_` arm is required; over a set, every
-member not named needs one. In a parser the `_` arm may only drop, since
-an event it does not name cannot be parsed. An inner event is its
+member not named needs one. The `_` arm is for any other event of the
+type read: a set's other members, or for bare `event` any other event.
+It is an arm like the others. It may continue to an event with what was
+read before the event (`| _ -> continue other(kind);`); the packet
+stands after the tag there, the event's fields unread. It may pass the
+event on, as the arm's whole body (`| _ -> continue wrapped(kind, e);`),
+and the event is then read in full. An inner event is its
 event's last field: name it (it cannot be `_`), then match it inside the
 arm or pass it to a continue. A payload (a `bitstring` field) bound in
 a pattern is the rest of the packet, and the parser may go on reading
 from it: `| wrap(x, pl) -> { hdr_t h = read(pl); ... }`.
 
 Passed straight to a continue, as in `continue recv_from(7, e);`, the
-event is accepted whichever member of its set it is (for bare `event`,
-any event this node handles). `continue dispatch_event(pkt)` is the same
-as reading an event and matching it with an arm per handled event.
+event is passed on whichever event of its type it is: any member of its
+set, or for bare `event` any event.
 
-A packet that is too short for what the parser reads, that carries an
-unknown event tag, or whose inner event is outside its parameter's set,
-is dropped.
+`continue e;` goes on to the handler of the event `e` is. Over a set,
+every member needs a handler in the node, or it is a compile error.
+Over bare `event` the node takes the events it has handlers for, and
+an event it has none for is dropped. `continue dispatch_event(pkt)` is
+`event e = read(pkt); continue e;`.
+
+**A packet that does not parse.** A packet does not parse when it is
+too short for what the parser reads, when a custom read refuses it, or
+when it has a tag outside a set where a set is read (at `event{a, b} e
+= read(pkt);`, in an event's parameter typed with a set, and on a port
+typed with a set), or a tag no event has. It runs the node's handler of the built-in event
+`Parse.failure`, if the node has one:
+
+```
+handle Parse.failure() {
+  printf("a packet on port %d did not parse", ingress_port());
+}
+```
+
+The handler takes no arguments and has nothing of the packet; it may
+count, and generate events. A node with no such handler drops the
+packet, and the drop is reported when it happens:
+
+- `lcd run` prints a line for the packet: `{"port": "rx", "dropped":
+  "does not parse", "bytes": "00ff"}`, with the node in a multi-node
+  program.
+- A compiled program counts such packets, and says how many when it
+  stops (under the DPDK drivers, in the count `dropped: parse`, with
+  the packets its parser dropped).
+
+With `--strict`, a node that takes bytes nothing has checked (on an
+external port, or a port that carries bytes) and has no handler of
+`Parse.failure` is a compile error.
+`Parse.failure` is declared by the language, with tag 65535, in a
+program that has a handler of it. It has no form in Lucid yet (see
+[Compiling to Lucid](#compiling-to-lucid)).
+
+A packet the parser drops (`drop();`) is the program's choice, and is
+not a failure: that includes an event of the set read that the match
+leaves to its `_` arm. Where a port carries plain `event`, or a parser
+dispatches, an event the node has no handler for is dropped: the node
+does not take it. A tag no event has does not parse, wherever an event
+is read.
 
 **Matching an event in a handler.** A handler or a function may match on
 an event value with the same patterns, for instance to act on an event
@@ -408,6 +477,8 @@ set it infers (see [Nested events](#nested-events)).
 |---|---|---|
 | `read(pkt)` | parsers | Read a value of the declared type: `eth_t eth = read(pkt);`. |
 | `continue dispatch_event(pkt)` | parsers | Read an event tag and run that event's handler on the parameters that follow. |
+| `continue e;` | parsers | Go on to the handler of the event read into `e`. |
+| `handle Parse.failure() { .. }` | nodes | The node's handler for a packet that does not parse. |
 | `generate_port(p, e)` | handlers, functions | Serialize event `e` (its tag, then its fields) and send it out of port `p`. `e` may also be a value, sent with no tag: see below. |
 | `generate(e)` | handlers, functions | Serialize event `e` (or a value) and send it to this switch's recirc port (`recirc port r;`), where it arrives after the current packet. |
 | `drop()` | anywhere | Stop processing this packet. |
@@ -417,6 +488,7 @@ set it infers (see [Nested events](#nested-events)).
 | `printf("fmt", args...)` | handlers, functions | Interpreter output: `%d` an integer, `%b` a boolean, `%%` a percent sign. A string literal can only be a printf argument. |
 | `IntArray.create(n)` | top-level initializers | A new array of `n` zeroed cells; `n` is comptime. |
 | `IntArray.get(a, i)`, `IntArray.set(a, i, v)` | handlers, functions | Read or write a cell. |
+| `IntArray.length(a)` | handlers, functions | The number of cells. A constant in the compiled program, and not a use of the array. |
 | `IntArray.setm(a, i, f, x)` | handlers, functions | `a[i] = f(a[i], x)`, for a memop `f`. |
 | `IntArray.getm(a, i, f, x)` | handlers, functions | `f(a[i], x)`, leaving the cell unchanged. |
 | `IntArray.update(a, i, fget, x, fset, y)` | handlers, functions | Returns `fget(a[i], x)` and sets `a[i] = fset(a[i], y)`, both on the old value. |
@@ -426,6 +498,10 @@ set it infers (see [Nested events](#nested-events)).
 | `ExactTable.update(t, key, acn, iarg)` | handlers, functions | Replace the entry's action and argument; nothing if there is no such entry. `TernaryTable.update(t, key, mask, acn, iarg)` also takes a mask. |
 | `ExactTable.remove(t, key)` | handlers, functions | Take the entry out; nothing if there is no such entry. `TernaryTable.remove(t, key, mask)` also takes a mask. |
 | `IntArray.create_shared(id, n)`, `IntArray.open_shared(id, n)` | top-level initializers | An array shared between nodes. Tables have the same pair. See [Externs](#externs). |
+| `EventArray.create(n, e)` | top-level initializers | An array of `n` cells, each holding the event `e`. See [Event arrays](#event-arrays). |
+| `EventArray.set(a, i, e)` | handlers, functions | Cell `i` holds the event `e`, with its payload. What it held is gone. |
+| `EventArray.release(a, i)` | handlers, functions | Cell `i`'s event is generated to this switch's recirc port, and the cell holds the array's first event again. |
+| `Bitstring.length(b)` | handlers, functions | The payload's length in bytes, 32 bits: what it is now, after any extern that changed it. See [Externs](#externs). |
 
 Every builtin is also available by its module name (`Sys.generate`,
 `Sys.drop`, and so on). A declaration named `generate` shadows the bare
@@ -569,6 +645,172 @@ Both kinds of table translate to Lucid's `Table.t`. Lucid's Tofino
 compiler rejects installs in the data plane, where a control program
 installs entries instead, so a program that only looks up compiles for
 the Tofino. See examples/table_lib.lcd.
+
+## Event arrays
+
+This section covers event arrays: globals whose cells hold events
+until the program releases them.
+
+### What an event array is
+
+An event array is a global with a fixed number of cells. A cell holds
+one event: its name, its parameters and its payload. A program puts an
+event in a cell, and later releases the cell. A released event is
+generated to the switch itself and handled by its own handler, as an
+event sent with `generate(e)` is.
+
+A program never reads a cell. What it needs to know about the events
+that are waiting, it keeps in state of its own, such as an `IntArray`.
+A waiting event is seen again when it is released.
+
+### A reorder buffer
+
+`data(seq, p)` is sent on in the order of its sequence numbers, from 0.
+
+```
+include <memops.lcd>;
+
+event data@1(uint32 seq, bitstring p);
+event none@2();
+
+external inport rx : event{data};
+external outport tx : event{data};
+recirc port r;
+
+global IntArray.t next = IntArray.create(1);
+global EventArray.t buf = EventArray.create(8, none());
+
+// the number that is due: one more, once the event with that number has come
+memop uint32 step(uint32 due, uint32 seq) { if (due == seq) { return due + 1; } else { return due; } }
+
+handle data(uint32 seq, bitstring p) {
+  uint32 due = IntArray.update(next, 0, memops.get, 0, step, seq);
+  if (seq == due) {
+    generate_port(tx, data(seq, p));              // due: it is sent
+    EventArray.release(buf, (seq + 1) & 7);       // and the next one is let go, if it is waiting
+  } else {
+    if (seq > due) {
+      EventArray.set(buf, seq & 7, data(seq, p)); // early: it waits in the cell of its number
+    }
+  }
+}
+
+handle none() { }                                 // a release found nothing waiting
+```
+
+An event that comes early waits in a cell. An event that comes when it
+is due is sent, and the cell of the next number is released. What
+waited there comes back as a `data` event, finds itself due, is sent,
+and releases the cell after it. The run ends at a cell with nothing
+waiting.
+
+### The calls
+
+| call | where | does |
+|---|---|---|
+| `EventArray.create(n, e)` | a global's initializer | Makes an array of `n` cells, each holding the event `e`. `n` is comptime. `e` is a constant event with no payload. |
+| `EventArray.set(a, i, e)` | handlers, functions | Cell `i` holds the event `e`. The event the cell held is gone. |
+| `EventArray.release(a, i)` | handlers, functions | The event in cell `i` is generated to the switch's recirc port. The cell holds the array's first event again. |
+
+The event given to `create` stands for a cell with nothing waiting.
+No cell is ever empty: a release always generates an event, and a
+release of a cell with nothing waiting generates that first event. Its
+handler runs, which is how a program learns that nothing waited.
+
+The array's type is `EventArray.t`. A cell holds any event the switch
+has a handler for, and one array may hold events of several kinds.
+
+### What a program can count on
+
+- **A stored event is whole.** The cell has the event's parameters and
+  its payload as they were at the `set`. What the handler does to the
+  payload afterwards, with an extern, does not reach the cell.
+- **A `set` replaces.** An event stays in its cell until the cell is
+  released or set again. An event that is replaced is not handled.
+- **A release takes the event out.** A stored event is handled once
+  for each time it was stored, or not at all.
+- **Released events keep their order.** Events released one after
+  another are handled in that order.
+- **The calls take effect in the order their handlers run.** A `set`
+  by one handler is there for a `release` by a handler that runs
+  after it.
+- **A released event arrives on the recirc port.** In its handler,
+  `ingress_port()` is that port. Nothing else tells it from an event
+  of the same name that just arrived: a program that must tell the
+  two apart stores a different event than it receives.
+- **Arrays are apart.** An event put in two cells, or two arrays, is
+  two events, each released by itself.
+
+### A release is asynchronous
+
+A release does not run the event's handler. It sends the event, and
+the handler that released it goes on and finishes. The event is
+handled later, in its turn, and other events may be handled before
+it, among them events that arrive from outside in the meantime.
+
+So a program cannot count on a released event being handled before
+the next arrival. The same is true of `generate(e)`. Two ways of
+writing a program follow from it:
+
+- **Decide from state, where the decision is made.** The reorder
+  buffer's handler reads and advances the number that is due in one
+  step, when an event comes. It does not wait for a released event to
+  do it.
+- **Give a waiting event a cell that no arrival will take first.**
+  The reorder buffer keys the cell by the sequence number. Two events
+  that share a cell, the second stored before the first is released,
+  leave only the second.
+
+A handler's own outputs leave before what it releases: `generate_port(tx,
+..)` then `release(..)` sends the generated event first, and the
+released one after it has come back and been handled.
+
+### Checks on an event array
+
+| | |
+|---|---|
+| a recirc port | The switch declares one (`recirc port r;`). |
+| an event that is stored, or given to `create` | The switch has a handler for it. It is not a delayed event (`Event.delay`). |
+| uses in a handler | One for each array on a control path, and arrays in the order they are declared, as for any global. A handler sets a cell of an array or releases one, not both. |
+| an index | 32 bits. Past the array's end, it is a run-time error in the interpreter; a compiled program drops the `set` or the `release` and counts it. |
+
+A program keeps the index in range itself, as the example does with
+`& 7`.
+
+### In the interpreter
+
+A line `{"get": "buf"}` prints the events in an array's cells.
+
+### In a compiled program
+
+- **A cell holds the event's packet buffer**, with the event written
+  in it as it would be sent.
+- **A `set` is an output, as a generate is.** Under the DPDK drivers a
+  handler's first output takes the buffer its event arrived in, and
+  nothing is copied; a later output of the same handler gets a fresh
+  buffer with the payload copied into it. So a handler that only
+  stores its event copies nothing. The raw-socket and pcap drivers
+  copy the payload for every output, a `set` included.
+- **A `release` moves the buffer** to the queue of events the switch
+  has sent itself. The payload is not copied. A release of a cell
+  with nothing waiting writes the array's first event into a fresh
+  buffer.
+- **Memory.** The program's pool of packet buffers is larger by one
+  buffer for each cell.
+- **What is dropped**, and counted: a released event, when the queue
+  of events the switch has sent itself is full, as any such event is;
+  an output that needs a fresh buffer when none is free.
+- A program that replaced events in their cells says how many when it
+  stops: `event arrays: N events overwritten in their cells`.
+
+### Limits of event arrays
+
+- No call reads a cell, or tells whether an event is waiting in it.
+- An array belongs to one switch. Two nodes do not share one.
+- A switch has at most 32 event arrays, each of at most 16,777,215
+  cells.
+- A program with an event array does not compile to Lucid (the
+  Tofino). The interpreter and the C backend have them.
 
 # Part 2: Structuring programs
 
@@ -812,6 +1054,25 @@ What a reference can be is found by the compiler, from what the program
 assigns, passes and sends to it. A record has this for each of its
 fields. When a reference can be one thing, the use is of that thing and
 there is no `match`.
+
+### An array's length
+
+`IntArray.length(a)` is the number of cells of the array `a`, named or
+held in a reference. It is not a use of the array: a handler may ask
+for it any number of times, before or after the array's one use.
+
+```
+handle read(IntArray.t a, uint32 i) {
+  match a with
+    | [evens; odds] -> reply(IntArray.get(a, i & (IntArray.length(a) - 1)));
+    | _ -> reply(0);
+}
+```
+
+In the compiled program it is a constant. Inside a use of the same
+reference, as above, it is the length of the array in each arm of the
+use's `match`; on its own it is a `match` that gives a constant for
+each array the reference can be.
 
 ### Matching on a reference
 
@@ -1094,6 +1355,8 @@ event c(uint32 cdst, event{b} ev);                  // a b, and only a b
 The rules:
 
 - An event-typed parameter must be the last one. Like a `bitstring` payload, it is the event's variable-size tail.
+- An event is not held inside a value: a record's field and a vector's element cannot have an event type. A value sent with an event behind a header, `generate_port(p, (hdr, e))`, is allowed.
+- A set names at least one event, and names each event once. A set's members are events, not other sets.
 - No event may contain itself through its sets. So bare `event`, the largest set, excludes events that themselves have a bare `event` parameter, and such an event cannot be passed to another event. To nest one, give its parameter a set, e.g. `event wrap(event{ping} inner)`. A sent value may still carry it: `generate_port(p, (hdr, wrap(..)))`.
 - A local declared `auto` takes the exact set of its initializer. A handler's parameter has the same set as the event's.
 - `event{auto}` on an event's parameter infers the set from the whole program. The event stays one event with one tag, and its set is every event the program passes there: with `tx(1, req(3))` and `tx(2, resp(9))`, it is `event{req, resp}`. Two things cap the set: a match without `_` on the parameter caps it at the events the match names, and passing the parameter to a parameter with a written set caps it at that set. A capped set is exactly the cap, an interface (a packet from outside may carry any of its events), and a construction that passes any other event is an error, reported at the construction. A set that nothing caps and nothing is passed to is empty, which is an error. Unlike an event with a bare `event` parameter, such an event can itself be nested, though not in itself.
@@ -1186,7 +1449,7 @@ It prints `{"node":"a","print":"resp 3 -> 4"}`.
 | `node n { ... }` | a switch, which may contain others |
 | `inport p;`, `outport p;`, `port p;` | a port: receiving, sending, or both |
 | `external`, `recirc` in front | what is on the port's other side: the outside, or the node itself |
-| `port p : T;` | what the port carries: events, bytes, or values in front of bytes |
+| `port p : T;` | what the port carries: events, bytes, a value, or values in front of bytes |
 | `port[n] ps;` | a vector of ports |
 | `a.o -> b.i;`, `a.p <-> b.q;` | a wire: an outport to an inport, or two `port`s joined |
 | `Port.set_parser(p, f);` | the parser that reads what arrives on `p` |
@@ -1220,10 +1483,22 @@ declaration gives three things.
 |---|---|---|
 | `event{a, b}`, or `event` for any event | those events | their handlers, by tag |
 | `bitstring` | bytes | the port's parser `f(bitstring pkt)`, or the node's `main` |
+| a value's type `T`, or `(T1, .., Tn)` | the value, or the values in order | the port's parser `f(T x)`, or `f(T1 x1, .., Tn xn)` |
 | `(T1, .., bitstring)` | values, then bytes | the port's parser `f(T1 x1, .., bitstring pkt)` |
+
+A value here is an integer, a boolean, or a record, a tuple or a vector
+of those: `port p : uint32;`, `: req_t`, `: uint16[4]`, `: (uint8,
+hdr_t)`. The values of a port's type total whole bytes. A port, or a
+reference to a global, is not part of a port's type: it travels in an
+event, or on a `bitstring` port.
 
 Other facts:
 
+- A port typed with a set takes the events of the set and no other.
+  A packet arriving on it with any other tag does not parse: it goes to
+  the node's handler of `Parse.failure`, or is dropped. A port typed
+  plain `event` takes any event its node has a handler for, and drops
+  the others; a tag no event has does not parse there either.
 - `port[n] ps;` declares a vector of ports. It takes a direction,
   `external`, and a type like any port.
 - Ports are numbered from 1 in declaration order. The number names
@@ -1250,11 +1525,15 @@ Other facts:
 A port's type determines how the node reads what arrives on it.
 
 - **Event port.** The handler for the arriving event runs. An event
-  port takes no parser.
+  port takes no parser. A port typed with a set takes only the set's
+  events.
 - **Any other port.** One parser reads it, and the parser's parameters
-  are the port's type. `Port.set_parser(p, f);` sets it. For a tuple
-  type, the values in front of the bytes are read before the parser
-  starts and passed as its leading arguments.
+  are the port's type: one parameter for a single value, one for each
+  component of a tuple, and the packet last where the type ends in
+  `bitstring`. `Port.set_parser(p, f);` sets it. The values are read
+  before the parser starts and passed as its arguments. A parser for a
+  port that carries a value and no bytes has no packet, and bytes that
+  arrive after the value are ignored.
 - **`parser main(bitstring pkt)`** is the parser of every `bitstring`
   port that has no parser of its own.
 
@@ -1268,7 +1547,7 @@ carry events.
 checks `v` against the port's type:
 
 - on an event port, an event in the port's set;
-- on a tuple port, a value of that tuple type;
+- on a port typed with a value or a tuple, a value of that type;
 - on a `bitstring` port, anything that can be serialized: an event (its
   tag and fields), or a value. A value is an integer, a boolean, a
   record, or a tuple or vector of those, and may end in a `bitstring`
@@ -1390,16 +1669,17 @@ the receiver reads.
 | `event{a, b}` | `event{a}` | error: `b` may arrive |
 | `event{..}` | `event` | ok |
 | `event` | `event{a}` | error: any event may arrive |
-| `event{..}`, `event`, or a tuple | `bitstring` | ok |
-| `bitstring` | `event{..}`, `event`, or a tuple | error: the bytes may have any shape |
-| a tuple | the same tuple | ok; a different tuple is an error |
+| `event{..}`, `event`, a value or a tuple | `bitstring` | ok |
+| `bitstring` | `event{..}`, `event`, a value or a tuple | error: the bytes may have any shape |
+| a value or a tuple | the same type | ok; a different type is an error |
+| a value or a tuple | `event{..}` or `event`, and the reverse | error |
 
 Equivalently, the types are ordered, and the sender's type must be at
 or below the receiver's:
 
 ```
 event{a}  ⊆  event{a, b}  ⊆  event  ⊆  bitstring
-(T1, .., bitstring)       ⊆  bitstring
+T,  (T1, .., Tn),  (T1, .., bitstring)   ⊆  bitstring
 ```
 
 ## Omitted types
@@ -1505,9 +1785,16 @@ used by several nodes goes in a module of a node around them all.
   }
   ```
 
-- **No handler.** An event that arrives at a node with no handler for
-  it is dropped. It is a compile error for a node to send itself an
-  event it has no handler for, or for its parser to continue to one.
+- **No handler.** A node that takes a set of events handles each of
+  them. It is a compile error for an `inport` or a `port` that carries
+  a set (`inport p : event{a, b};`) to name an event its node has no
+  handler for; for a node to send itself an event it has no handler
+  for, as a constructor or as a value whose set has such an event; and
+  for its parser to continue to one. A `port` has one set for both
+  directions, so a node that sends some events and takes others
+  declares an `outport` and an `inport`. A port typed plain `event`
+  asks for nothing: an event that arrives there with no handler is
+  dropped.
 - **Comptime parameters.** An event with comptime parameters is one
   event per argument value, and a handler is compiled for each. A
   node's handler exists for the values the node can use: plain values,
@@ -1568,10 +1855,11 @@ Restrictions:
 | scope | an `extern` in a module inside a node or a node template; a name of a node around this one that is not in a module or a template; a name inside a sibling; anything but a port of an inner node; a module referring to a global or port other than through an argument |
 | direction | a send on an inport, or into an inner outport; a parser on an outport, or on an inner inport; `->` not from an outport to an inport; `<->` or forwarding between ports of different direction; a `recirc inport` or `outport` |
 | connection | a port with nothing on its other side, or two things; a wire or a forward to an external or recirc port; a port forwarded twice |
-| types | a send that is not of its port's type; a wire whose sender's type is not at or below its receiver's; forwarding between ports of different types |
-| reading | a parser on an event port; a parser whose parameters are not its port's type; a `bitstring` port in a node with no `main` and no parser for it; a `main` beside event ports with no `bitstring` port to read; a tuple-typed port with no parser; a parser set on a forwarded port |
+| types | a port's type that holds a port, a reference, an event among values, or bytes that are not last, or whose values do not total whole bytes; a send that is not of its port's type; a wire whose sender's type is not at or below its receiver's; forwarding between ports of different types |
+| reading | a parser on an event port; a parser whose parameters are not its port's type; a parser whose packet is not its last parameter; a `bitstring` port in a node with no `main` and no parser for it; a `main` beside event ports with no `bitstring` port to read; a port typed with a value or a tuple and no parser; a parser set on a forwarded port |
 | handlers | two handlers for one event in a node; `handle m.e = m.e;` for an event whose module declares no handler; an event carrying another node's port or global sent to a node whose handler uses it |
 | self-sends | `generate(e)` in a node with no recirc port, or with several; a node sending itself an event it has no handler for, or its parser continuing to one |
+| sets taken | an `inport` or a `port` whose set names an event its node has no handler for |
 | run-time references | a send on a port that may be another node's, an inport, or a port that does not carry what is sent; a use of a global that may be another node's, or that comes from outside and is not yet matched by name; `here` or `loc(p)` on one known at compile time; `loc` of an external port |
 | per program | a global used twice on a path, or out of order; an `order` that is not directly after the globals it names, or does not name each of them once |
 
@@ -1868,18 +2156,21 @@ module m {
 node sw {
   node x {
     external inport go : event{m.ask};
-    port to_y : event{m.ask, m.answer};
+    outport to_y : event{m.ask};
+    inport from_y : event{m.answer};
     global IntArray.t results = IntArray.create(1);
     handle m.ask(IntArray.t into, uint32 n) { generate_port(to_y, m.ask(results, n)); }
     handle m.answer(IntArray.t into, uint32 n) { IntArray.set(into, 0, n); }   // results: x's own
   }
   node y {
-    port to_x : event{m.ask, m.answer};
+    inport from_x : event{m.ask};
+    outport to_x : event{m.answer};
     handle m.ask(IntArray.t into, uint32 n) {
       generate_port(to_x, m.answer(into, n + n));    // sent on, not used
     }
   }
-  x.to_y <-> y.to_x;
+  x.to_y -> y.from_x;
+  y.to_x -> x.from_y;
 }
 ```
 
@@ -1941,14 +2232,34 @@ port is an error.
 
 A located reference's number has two parts: the number of its node,
 above the number of the port or global within its node. A port's is its
-port number; a global's is its place among its node's globals, from 1.
-Nodes that run are numbered from 0 in the order of their names. With 16
-bits, 6 are the node's and 10 the rest.
+port number. Nodes that run are numbered from 0 in the order of their
+names. With 16 bits, 6 are the node's and 10 the rest.
+
+A global's number within its node is 1 to 1023. A declaration can give
+it:
+
+```
+global IntArray.t first = IntArray.create(4);                      // 1
+global IntArray.t hits@10 = IntArray.create(8);                    // 10
+global IntArray.t[2] rows@2 = [IntArray.create(16) for i < 2];     // 2 and 3
+global IntArray.t last = IntArray.create(4);                       // 4
+```
+
+- A declaration that makes several arrays or tables numbers them from
+  the number given, in the order they are made.
+- A global with no number takes the smallest number no global of its
+  node has, in the order declared.
+- Two globals of a node with one number is an error, and so is the
+  number 0, which names no global.
+- A node made from a template has its template's numbers.
+
+The number does not change the order globals are used in.
 
 So a port and a global of two nodes are never the same reference, and
 in a program of one node a port's number is its port number. `%d`
 prints the whole number. `lcd compile --manifest` lists each node's
-number and the two widths.
+number, the number of each of its globals (`global_numbers`), and the
+two widths.
 
 ### From outside the program
 
@@ -2052,15 +2363,48 @@ belongs to the process instead. Nodes compiled into one program
 (`--driver dpdk-multinode`) share it; nodes compiled apart, and the
 nodes of the interpreter, each have their own.
 
-**Payloads.** An `extern fun` with a `bitstring` parameter is a
-transform: called from a handler, it gets the rest of the packet and may
-change its bytes in place, but not its length. A generate afterwards
-sends the changed bytes, and a transform after a generate has already
-sent the payload is an error. An `extern parse` is a custom read, for a
+**Payloads.** An `extern fun` with a `bitstring` parameter, called from
+a handler, gets the handler's payload and may change it: its bytes, its
+length, and where it starts.
+
+- A handler has one payload. After the call, every name the handler has
+  for it is the changed payload, `Bitstring.length(b)` is its bytes
+  now, and a generate sends it.
+- The extern may make the payload longer, up to the room its buffer
+  has; shorter; or drop bytes from its front. It cannot add bytes in
+  front: an event's own parameters do that.
+- An extern whose output is not its input writes the output over the
+  input. An event with a trailing `bitstring` that arrives empty gives
+  an extern a payload to write into.
+- The function's result is free for a value, such as a `bool` for
+  whether it succeeded.
+- An output made before the call has the payload as it was at its
+  statement: a generate, or a `set` of an event array's cell, and then
+  an extern on the payload, sends or stores the payload from before
+  the extern, and what the handler does after has it as the extern
+  left it. A compiled program copies the payload at such an output's
+  statement, where it otherwise makes a handler's outputs after the
+  handler has run; an output with no extern after it costs nothing
+  more.
+- An extern that leaves the payload outside its buffer (its start moved
+  back, or its end past the buffer's) is a run-time error in the
+  interpreter. A compiled program drops the outputs of that event,
+  counts it, and says so once.
+
+The room: a compiled program's packet buffer holds 2048 bytes of frame
+under the DPDK drivers and 1600 under `rawsock` and `lpcap`, or what
+`lcd c --frame-bytes N` gives every buffer (see [Compiling to
+C](#compiling-to-c)), and a payload may grow to the buffer's end. In
+the interpreter a JavaScript extern has no limit, and a C extern's
+payload has room for 2048 bytes, or its own length where that is more.
+`lcd run --frame-bytes N` (and `replay`) makes that room N, and refuses
+a payload of more than N bytes from a JavaScript extern.
+
+An `extern parse` is a custom read, for a
 header the language cannot describe: `vx.hdr h = vx.read_hdr(pkt);`
 hands the extern the packet at the cursor, and the extern advances the
-cursor by what it consumed or reports a malformed packet, which is
-dropped. Both start on a byte boundary: the event parameters before a
+cursor by what it consumed or reports a malformed packet, which then
+does not parse (see [Ports and parsers](#ports-and-parsers)). Both start on a byte boundary: the event parameters before a
 payload, and the reads before a custom read, must total whole bytes.
 
 ```
@@ -2134,22 +2478,59 @@ against the declared type. An extern constructor may return any value,
 which is handed back as the handle argument. A JavaScript error is a
 runtime error with its stack. In a payload function, the payload is
 `{bytes, pos}`: `bytes` is a `Uint8Array` of the rest of the packet, and
-a custom read sets `pos` to the number of bytes it consumed, or returns
+`pos` is 0. A function called from a handler may change the bytes, put
+another `Uint8Array` of any length in `bytes`, and set `pos` to where
+the payload now starts in it: the payload is then `bytes` from `pos`. A
+custom read sets `pos` to the number of bytes it consumed, or returns
 `null` for a malformed packet.
 
 **C modules** are linked into the compiled program; lcd.js and the web
-IDE cannot run them. `lcd c -o dir` writes a header (`hashes.h`) with
-prototypes derived from the declarations (`uint32_t hashes_mix(uint32_t
-x, uint32_t y);`, a record as `typedef struct {..} hashes_pair;`, a
-vector as `lucid_arr_uint32_3` with fields `_0`, `_1`, `_2`, and a
-`bool` as `uint8_t`), copies the module's source beside `lucidprog.c`,
-and writes a makefile that compiles both. A definition that disagrees
-with its declaration is a C compile error. An extern type is `typedef
-struct Acl_t_s *Acl_t;` in the header, the module's C defines the
-struct, and the program constructs its globals in `lucid_init()` before
-the first packet. A payload is `lucid_bs {ptr, len}`: by value for a
-transform, and by pointer for a custom read, which advances `ptr` and
-`len` or calls `lucid_parse_error()`.
+IDE cannot run them. The compiler makes a header for each module
+(`hashes.h`) with prototypes derived from the declarations (`uint32_t
+hashes_mix(uint32_t x, uint32_t y);`, a record as `typedef struct {..}
+hashes_pair;`, a vector as `lucid_arr_uint32_3` with fields `_0`, `_1`,
+`_2`, and a `bool` as `uint8_t`). The module's C includes it, and a
+definition that disagrees with its declaration is then a C compile
+error. C that does not include it still builds, and is not checked.
+
+- `lcd c -o dir` writes the header, copies the module's source beside
+  `lucidprog.c`, and writes a makefile that compiles both.
+- `lcd header prog.lcd` writes the headers alone, beside the file that
+  declares each module, or in `-o dir`. It does not read the C sources,
+  so a module's C can be written against its header before it exists.
+
+An extern type is `typedef struct Acl_t_s *Acl_t;` in the header, the
+module's C defines the struct, and the program constructs its globals
+in `lucid_init()` before the first packet.
+
+`lucid_rt.h` is the same for every program: `lcd runtime lucid_rt.h`
+prints it, and `lcd c -o` and `lcd header` write it beside a module's
+header, which includes it when the module takes a payload. It has the
+payload's type and the shared-memory calls. C whose functions take and
+return only integers, bools and the payload needs `lucid_rt.h` alone.
+
+A payload is `lucid_bs {ptr, len, room}`: `len` bytes at `ptr`, in a
+buffer with room for `room` bytes from `ptr`. Every function takes a
+pointer to it:
+
+```
+// extern fun bool encode(bitstring pkt);
+uint8_t codec_encode(lucid_bs *pkt) {
+  static uint8_t tmp[2048];
+  uint32_t n = encode_block(pkt->ptr, pkt->len, tmp, sizeof tmp);
+  if (n == 0 || n > pkt->room) return 0;    // nothing changed
+  memcpy(pkt->ptr, tmp, n);                 // the output, over the input
+  pkt->len = n;
+  return 1;
+}
+```
+
+- Called from a handler, a function may set `len` to at most `room`,
+  and move `ptr` forward within the payload, which drops the bytes
+  before it. A function that changes neither has changed only bytes,
+  or only read.
+- A custom read advances `ptr` and shortens `len` by what it consumed,
+  or calls `lucid_parse_error()`.
 
 ## Compiling to C
 
@@ -2173,6 +2554,33 @@ of a core take turns. A full queue drops what does not fit, and counts
 it. An extern
 module's C source is compiled once for the program, so the nodes share
 what it keeps in statics.
+
+A compiled program's external port may be bound, when the program
+starts, to a ring in shared memory with another process at its other
+end, in place of an interface or a DPDK port: `--ring-in PORT:PATH` for
+what the program receives on the port and `--ring-out PORT:PATH` for
+what it sends (under `dpdk-multinode`, `NODE.PORT:PATH`; not under
+`lpcap`). A ring is a file, goes one way, and carries messages. A
+message is what the program would send or receive on a wire, so an
+event is its tag and then its parameters. Whichever process opens a
+path first makes the ring, and the two may start in either order. The
+other process uses `lucid_ring.h` (`lucid_open`, `lucid_send`,
+`lucid_recv`), which `-o dir` writes beside the program and `lcd
+runtime lucid_ring.h` prints. A program whose ports are all rings opens
+no interface and needs no root. It drops, and counts, what it sends to
+a full ring, and a message longer than its packet buffers hold (1600
+bytes under `rawsock`, 2048 under the DPDK drivers, or the program's
+`--frame-bytes`).
+
+`--frame-bytes N` gives every packet buffer of the compiled program
+room for N bytes of frame, from 256 to 65407, in place of the driver's
+size (2048 under the DPDK drivers, 1600 under `rawsock` and `lpcap`).
+It is the longest frame the program takes in, the longest message a
+ring port carries, and what an extern may grow a payload within. Every
+buffer has that size: under DPDK the pool is 8191 buffers for each
+device port, about 270 MB a port at 32768 against 19 MB by default, and
+a program that cannot get the memory says how much it needs when it
+starts.
 
 The C path does not require the Lucid subset below: per-port parsers,
 drops anywhere in a handler, record and tuple event parameters, and

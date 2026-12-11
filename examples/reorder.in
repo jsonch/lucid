@@ -1,0 +1,16 @@
+# in order: sent at once (the release after it finds nothing waiting)
+{"port": 1, "event": "data", "args": [0, "a0"]}
+# 2 and 3 come before 1: they wait in their cells
+{"port": 1, "event": "data", "args": [2, "a2a2"]}
+{"port": 1, "event": "data", "args": [3, "a3a3a3"]}
+# 1 comes: it is sent, then 2 and 3 are released one after the other
+{"port": 1, "event": "data", "args": [1, "a1"]}
+# 1 again: late
+{"port": 1, "event": "data", "args": [1, "ff"]}
+# 6 twice before it is due: the second takes the first one's cell
+{"port": 1, "event": "data", "args": [6, "a6"]}
+{"port": 1, "event": "data", "args": [6, "b6b6"]}
+{"port": 1, "event": "data", "args": [4, ""]}
+{"port": 1, "event": "data", "args": [5, "a5"]}
+# the array's cells at the end: each holds none()
+{"get": "buf"}
