@@ -21,7 +21,7 @@ usage: lcd <cmd> [-v] <file>
                 -o <dir> writes the C file and its makefile there instead of printing
                 (and, but for lpcap, lucid_ring.h, for a process at the other end of a ring port:
                 the compiled program takes --ring-in PORT:PATH and --ring-out PORT:PATH)
-        header  compile, then write the C header of each extern module that names a C source
+        header  compile, then write the C header of each extern module that names a C source or a library
                 (MODULE.h: its records and prototypes, as c -o writes it) and lucid_rt.h, beside the
                 file that declares the module, or in -o <dir>; the C sources are not read, so a
                 module's C can be written against its header before it exists
@@ -57,8 +57,8 @@ usage: lcd <cmd> [-v] <file>
                 ones could be loaded (the native lcd loads C sources by default; lcd.js cannot)
   --strict  with any command that compiles: checks that are not errors otherwise. One today: every
                 node that takes packets from outside has a handler of Parse.failure (without one, a
-                packet it cannot parse is dropped: `run` prints a line for it, {"dropped": ..}, and a
-                compiled program counts it)
+                packet it cannot parse is dropped and counted: `run` and a compiled program print
+                the count on stderr when they stop)
   as lcd.js (the JavaScript build from the playground page): node lcd.js <cmd> ..., the same in one file;
         node lcd.js mcp  serve the compiler to an agent client over MCP (JSON-RPC on stdin/stdout):
                 tools lucid_check, lucid_run, lucid_compile, lucid_topology, lucid_examples; the docs

@@ -159,10 +159,10 @@ The output is also one JSON object per line. Each `printf` prints
 prints its port, its event name, the decoded arguments, and the bytes,
 or for a sent value, `{"port": 1, "value": [...], "bytes": "..."}`; a
 declared port prints by name (`"port": "out"`). A `get` prints the
-global's value. A packet that does not parse, at a node with no handler
-of `Parse.failure`, prints `{"port": 1, "dropped": "does not parse",
-"bytes": "..."}`. `lcd run -v` traces every parser, handler, read, and
-generate on stderr, and says why a packet was dropped.
+global's value. `lcd run -v` traces every parser, handler, read, and
+generate on stderr, and says why a packet was dropped. Without it, the
+packets that did not parse at a node with no handler of `Parse.failure`
+are counted, and the count is printed on stderr when the input ends.
 
 **Time.** Every node has a clock in nanoseconds, starting at 0, and an
 event is stamped when its node dequeues it. A line may carry `"time": T`,
@@ -428,14 +428,12 @@ handle Parse.failure() {
 
 The handler takes no arguments and has nothing of the packet; it may
 count, and generate events. A node with no such handler drops the
-packet, and the drop is reported when it happens:
-
-- `lcd run` prints a line for the packet: `{"port": "rx", "dropped":
-  "does not parse", "bytes": "00ff"}`, with the node in a multi-node
-  program.
-- A compiled program counts such packets, and says how many when it
-  stops (under the DPDK drivers, in the count `dropped: parse`, with
-  the packets its parser dropped).
+packet and counts it. The count is printed on stderr when the program
+stops, by `lcd run`, `lcd replay` and a compiled program alike, when
+there were any: `dropped: 2 packets that did not parse (the program
+has no handler of Parse.failure)`. `lcd run` on a multi-node program
+names the node. Under the DPDK drivers it is in the count `dropped:
+parse`, with the packets the parser dropped. The page shows no count.
 
 With `--strict`, a node that takes bytes nothing has checked (on an
 external port, or a port that carries bytes) and has no handler of
@@ -2498,6 +2496,52 @@ error. C that does not include it still builds, and is not checked.
 - `lcd header prog.lcd` writes the headers alone, beside the file that
   declares each module, or in `-o dir`. It does not read the C sources,
   so a module's C can be written against its header before it exists.
+
+**A module's C in a library.** A module may name a static library
+where it would name a C source: `extern "libcodec.a";`, a path from the
+file that declares the module. The application builds the library,
+with its own makefile, include paths and defines. It holds the
+module's functions, written against the header `lcd header` writes,
+and what they call.
+
+```
+module codec {
+  extern "libcodec.a";
+  type msg = { uint8 kind; uint32 id; };
+  extern parse msg decode(bitstring pkt);
+}
+```
+
+```
+codec.h: prog.lcd
+	lcd header prog.lcd
+libcodec.a: codec_glue.c codec.h $(DECODER_SRCS)
+	cc -c -fPIC $(DECODER_FLAGS) codec_glue.c $(DECODER_SRCS)
+	ar rcs $@ *.o
+```
+
+- Only a static library (`.a`) is linked. A `.so`, a `.dylib` or a `.o`
+  is an error.
+- The native `lcd run` links the library into the module, so its
+  objects must be position-independent (`-fPIC`). With no library
+  there, `lcd run` is an error.
+- `lcd c -o dir` copies the library into `dir`, and the makefile links
+  it from there. Where the library cannot be read, the C and the
+  makefile are written all the same, and `lcd` names the file to put
+  beside the makefile.
+- A library is built for one kind of machine, so a directory of
+  `lcd c -o` that has one builds on that kind of machine.
+- `lcd` passes the library's C no include path and no defines, and
+  links nothing but the library: a library that needs another library
+  cannot say so.
+- The header of such a module has a symbol whose name ends in a hash
+  of the header's text (`lucid_built_against_codec_h_3fa9c2d1`). C that
+  includes the header defines it, and the program refers to it. After
+  the module's declarations change, a library not built again fails to
+  link on that name, in `lcd run` and in the makefile's link.
+- A module may name C sources and libraries together. The sources are
+  compiled as above and linked before the libraries, so a source may
+  call a library that knows nothing of the header.
 
 An extern type is `typedef struct Acl_t_s *Acl_t;` in the header, the
 module's C defines the struct, and the program constructs its globals
